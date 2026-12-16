@@ -295,9 +295,12 @@ module function plastic_twintrip_init() result(myPlasticity)
         if (prm%G_s <= 0.0_pREAL)     extmsg = trim(extmsg)//' G_s'
         if (prm%Delta_V < 0.0_pREAL)  extmsg = trim(extmsg)//' Delta_V_alpha'
         prm%alpha_stress = pl%get_asBool('alpha_stress_driven',defaultVal=.false.)
-        if (prm%alpha_stress) &
+        if (prm%alpha_stress) then
+          if (norm2(pl%get_as1dReal('d_alpha',requiredSize=3)) > 0.5_pREAL) &                        ! shape strain, not a unit direction
+            extmsg = trim(extmsg)//' d_alpha'
           call variants_init(prm%U_a,prm%V_mol,prm%n0_sl,pl%get_as1dReal('n_alpha',requiredSize=3), &
                              pl%get_as1dReal('d_alpha',requiredSize=3),pl%get_as1dReal('p_alpha',requiredSize=3))
+        end if
         call regions_init(prm%Al,'alpha',pl%get_as1dInt('N_sl_alpha',defaultVal=emptyIntArray),'cI',0.0_pREAL)
         C = crystal_assembleStiffness(pl%get_asReal('C_11_alpha'),pl%get_asReal('C_12_alpha'), &
                                       pl%get_asReal('C_44_alpha'),lattice='cI')
@@ -948,7 +951,7 @@ end subroutine plastic_twintrip_result
 !> @brief Mandel stress in alpha' (M_a) and in all other regions (M_o) from the back stress.
 !> @details State Z = f (e_o - e_alpha), f = sum(f_a), e: mean plastic strains. alpha' that has just formed
 !> inherits e_o, which makes dZ/dt = f (d_o - d_alpha) free of a transformation term.
-!> M_a = Mp + C (1-f) Z/f, M_o = Mp - C Z, hence f M_a + (1-f) M_o = Mp (1/f regularized by F_REG).
+!> M_a = Mp + C (1-f) Z/(f+F_REG), M_o = Mp - C f Z/(f+F_REG), hence f M_a + (1-f) M_o = Mp for any f.
 !--------------------------------------------------------------------------------------------------
 pure subroutine phase_stresses(Mp,ph,en,M_o,M_a)
 
@@ -966,7 +969,7 @@ pure subroutine phase_stresses(Mp,ph,en,M_o,M_a)
     if (.not. prm%C_bs > 0.0_pREAL) return
     f = sum(max(stt%f_a(:,en),0.0_pREAL))
     Z = math_Voigt6to33_stress(plasticState(ph)%state(prm%o_Z+1:prm%o_Z+6,en))
-    M_o = Mp - prm%C_bs*Z
+    M_o = Mp - prm%C_bs*f/(f+F_REG)*Z
     M_a = Mp + prm%C_bs*(1.0_pREAL-f)/(f+F_REG)*Z
   end associate
 

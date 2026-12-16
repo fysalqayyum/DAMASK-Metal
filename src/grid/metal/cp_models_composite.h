@@ -438,8 +438,8 @@ struct cp_model_twintrip {
     typedef cp_ops<H> O;
     for (int k = 0; k < 6; ++k) { So[k] = Sm[k]; Sa[k] = Sm[k]; }
     if (!BS) return;
-    const H f = f_alpha<H>(X), C = O::ld(p.C_bs), r = C * (O::c(1.0f) - f) / (f + O::ld(p.f_reg));
-    for (int k = 0; k < 6; ++k) { So[k] = Sm[k] - C * X[oZ+k]; Sa[k] = Sm[k] + r * X[oZ+k]; }
+    const H f = f_alpha<H>(X), s = O::ld(p.C_bs) / (f + O::ld(p.f_reg)), r = s * (O::c(1.0f) - f), t = s * f;
+    for (int k = 0; k < 6; ++k) { So[k] = Sm[k] - t * X[oZ+k]; Sa[k] = Sm[k] + r * X[oZ+k]; }
   }
 
   //> power-law slip in the product regions of kind K (regions_kinetics); La: their part of Lp
