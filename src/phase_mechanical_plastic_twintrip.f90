@@ -15,7 +15,8 @@
 !> sum(f) -> 1. Regions: phenomenological power law with Voce hardening per slip family.
 !> alpha' forms where epsilon lamellae on plane p are sheared on the other planes (Olson-Cohen type
 !> intersection kinetics) with a driving force factor 1/(1+exp(Delta_G_alpha(T)/G_s)); its volume
-!> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a))^(1/3) I.
+!> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I, with
+!> Delta_V_eps = 0 by default.
 !> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
 !> cross-slip factor P_ncs of Wong et al. (2016); the rate is then set by exp(-(tau_hat/tau)^r) alone.
 !> Option alpha_stress_driven: Delta_G_alpha(T) - max_v V_mol sigma:(n_v (x) d_v) replaces Delta_G_alpha(T)
@@ -46,7 +47,7 @@ submodule(phase:plastic) twintrip
   type :: tParameters
     real(pREAL) :: &
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
-      k_alpha, G_s, Delta_V, C_bs
+      k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, C_bs
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
@@ -282,6 +283,8 @@ module function plastic_twintrip_init() result(myPlasticity)
     if (prm%sum_N_tr > 0) then
       call regions_init(prm%Ep,'eps',pl%get_as1dInt('N_sl_eps',defaultVal=emptyIntArray),'hP', &
                         pl%get_asReal('c/a_eps',defaultVal=sqrt(8.0_pREAL/3.0_pREAL)))
+      prm%Delta_V_eps = pl%get_asReal('Delta_V_eps',defaultVal=0.0_pREAL)
+      if (abs(prm%Delta_V_eps) >= 1.0_pREAL) extmsg = trim(extmsg)//' Delta_V_eps'
       prm%k_alpha = pl%get_asReal('k_alpha',defaultVal=0.0_pREAL)
       prm%alpha = prm%k_alpha > 0.0_pREAL
       if (prm%k_alpha < 0.0_pREAL) extmsg = trim(extmsg)//' k_alpha'
@@ -501,9 +504,9 @@ end subroutine twintrip_LpAndItsTangent
 
 
 !--------------------------------------------------------------------------------------------------
-!> @brief Isotropic eigenstrain of the alpha' volume change.
+!> @brief Isotropic eigenstrain of the volume changes of alpha' and epsilon.
 !> @details Li such that Fi = (I - dt Li)^-1 Fi0 (after the push forward of phase_LiAndItsTangents)
-!> is exactly (1 + Delta_V sum(f_a))^(1/3) I for the current state, given Fi0 = j0 I.
+!> is exactly j I (eigenstretch) for the current state, given Fi0 = j0 I.
 !--------------------------------------------------------------------------------------------------
 module subroutine twintrip_LiAndItsTangent(Li,dLi_dMi,detFi,detFi0,Delta_t,ph,en)
 
@@ -517,14 +520,37 @@ module subroutine twintrip_LiAndItsTangent(Li,dLi_dMi,detFi,detFi0,Delta_t,ph,en
 
   Li = 0.0_pREAL
   dLi_dMi = 0.0_pREAL
-  associate(prm => param(ph), stt => state(ph))
-    if (.not. prm%alpha .or. .not. Delta_t > 0.0_pREAL) return
-    j  = (1.0_pREAL + prm%Delta_V*sum(stt%f_a(:,en)))**(1.0_pREAL/3.0_pREAL)
+  associate(prm => param(ph))
+    if (.not. (prm%alpha .or. dNeq0(prm%Delta_V_eps)) .or. .not. Delta_t > 0.0_pREAL) return
+    j  = eigenstretch(ph,en)
     j0 = detFi0**(1.0_pREAL/3.0_pREAL)
     Li = math_I3 * (1.0_pREAL - j0/j)/(Delta_t*detFi)
   end associate
 
 end subroutine twintrip_LiAndItsTangent
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief j of Fi = j I: j^3 = 1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E).
+!--------------------------------------------------------------------------------------------------
+real(pREAL) function eigenstretch(ph,en) result(j)
+
+  integer, intent(in) :: ph, en
+
+  real(pREAL), dimension(4) :: wE
+
+
+  associate(prm => param(ph), stt => state(ph))
+    j = 1.0_pREAL
+    if (prm%alpha) j = j + prm%Delta_V*sum(stt%f_a(:,en))
+    if (dNeq0(prm%Delta_V_eps)) then
+      call fractions(ph,en,wE=wE)
+      j = j + prm%Delta_V_eps*sum(wE)
+    end if
+    j = j**(1.0_pREAL/3.0_pREAL)
+  end associate
+
+end function eigenstretch
 
 
 !--------------------------------------------------------------------------------------------------
@@ -1186,7 +1212,7 @@ end subroutine kinetics_sl
 !> P_sl, n0_sl, P_tw; forestProjection, h_sl_sl, (h_sl_tw), (h_sl_tr), (h_tw_tw), (h_tr_tr);
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
-!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a] (see cp_twintrip_pack).
+!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1250,6 +1276,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     call region_blob(prm%Ep)
     call region_blob(prm%Al)
     reason = ''
+    if (dNeq0(prm%Delta_V_eps) .and. .not. prm%alpha) reason = 'Delta_V_eps without alpha'''
     call polynomial_blob(prm%Gamma_sf, prm%sum_N_tw + prm%sum_N_tr > 0 .or. prm%extendedDislocations)
     call polynomial_blob(prm%Delta_G,  prm%sum_N_tr > 0)
     call polynomial_blob(prm%Delta_G_alpha, prm%alpha)
@@ -1264,7 +1291,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
             merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
-            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216])]
+            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps]
 
     block
       integer :: l
@@ -1427,10 +1454,7 @@ module function plastic_twintrip_GPUj(ph,en) result(j)
   real(pREAL) :: j
 
 
-  associate(prm => param(ph), stt => state(ph))
-    j = 1.0_pREAL
-    if (prm%alpha) j = (1.0_pREAL + prm%Delta_V*sum(stt%f_a(:,en)))**(1.0_pREAL/3.0_pREAL)
-  end associate
+  j = eigenstretch(ph,en)
 
 end function plastic_twintrip_GPUj
 #endif

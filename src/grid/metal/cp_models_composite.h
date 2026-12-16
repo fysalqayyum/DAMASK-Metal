@@ -362,7 +362,7 @@ struct cp_twintrip_param {
   cp_pair rg0[3*CP_TT_FMAX], rn[3*CP_TT_FMAX], rxi_inf[3*CP_TT_FMAX], rh0[3*CP_TT_FMAX], ra[3*CP_TT_FMAX];
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
-          k_alpha, G_s, Delta_V, mu, nu, C_bs;
+          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   float   atol[CP_TT_NDMAX];
@@ -747,7 +747,7 @@ struct cp_model_twintrip {
     }
     if (AL) D[dJ2] = O::c(1.0f) + fi_j2m1<H>(p, X);
   }
-  //> j^2 - 1 of Fi = (1 + Delta_V sum(f_a))^(1/3) I
+  //> j^2 - 1 of Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I
   template<typename H>
   static H fi_j2m1(CP_CONSTANT param& p, CP_THREAD const H* X) {
     typedef cp_ops<H> O;
@@ -755,6 +755,11 @@ struct cp_model_twintrip {
     H s = O::c(0.0f);
     for (int q = 0; q < 4; ++q) s = s + X[iFA+q];
     H x = O::ld(p.Delta_V) * s;
+    if (cp_ldJ<float>(p.Delta_V_eps) != 0.0f) {
+      H wT[4], wE[4], wA[4];
+      fractions<H>(X, wT, wE, wA);
+      x = x + O::ld(p.Delta_V_eps) * (wE[0] + wE[1] + wE[2] + wE[3]);
+    }
     return O::ex(O::lg(O::c(1.0f) + x) * O::ld(p.two_thirds)) - O::c(1.0f);
   }
 
@@ -1000,6 +1005,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   b += 5;
   for (int v = 0; v < 24; ++v) voigt(b+9*v, q->Ua+6*v);
   b += 216;
+  q->Delta_V_eps = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
