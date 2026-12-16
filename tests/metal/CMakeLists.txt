@@ -26,6 +26,8 @@ foreach(t test_df64 test_cp_kernel test_cp_slim test_cp_core)
   add_test(NAME metal.${t} COMMAND ${t})
 endforeach()
 add_test(NAME metal.test_twintrip_policy COMMAND test_twintrip_policy ${CMAKE_CURRENT_SOURCE_DIR}/data/twintrip_alpha.gold)
+# open_gate, C_backstress, alpha_stress_driven and Delta_V_eps switched on
+add_test(NAME metal.test_twintrip_policy_options COMMAND test_twintrip_policy ${CMAKE_CURRENT_SOURCE_DIR}/data/twintrip_options.gold)
 
 # GPU: shaders are read from the source tree (not the embedded copy), so edits are tested directly
 metal_test(test_cp_gpu          test_cp_gpu.mm           gpu ${metal_dir}/DAMASK_Metal.mm)
@@ -42,7 +44,7 @@ add_test(NAME metal.test_gamma         COMMAND test_gamma         ${metal_dir}/s
 metal_test(bench_cp_replay      bench_cp_replay.mm       gpu ${metal_dir}/DAMASK_Metal.mm)
 
 set_tests_properties(metal.test_df64 metal.test_cp_kernel metal.test_cp_slim metal.test_cp_core
-                     metal.test_twintrip_policy PROPERTIES LABELS "cpu;metal")
+                     metal.test_twintrip_policy metal.test_twintrip_policy_options PROPERTIES LABELS "cpu;metal")
 set_tests_properties(metal.test_cp_core PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})   # data/Mg_geometry.txt
 set_tests_properties(metal.test_cp_gpu metal.test_cp_gpu_models metal.test_gamma PROPERTIES
                      LABELS "gpu;metal" RUN_SERIAL TRUE)                                            # one GPU job at a time
