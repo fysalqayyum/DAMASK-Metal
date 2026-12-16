@@ -16,6 +16,8 @@
 !> alpha' forms where epsilon lamellae on plane p are sheared on the other planes (Olson-Cohen type
 !> intersection kinetics) with a driving force factor 1/(1+exp(Delta_G_alpha(T)/G_s)); its volume
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a))^(1/3) I.
+!> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
+!> cross-slip factor P_ncs of Wong et al. (2016); the rate is then set by exp(-(tau_hat/tau)^r) alone.
 !> Elasticity: Reuss (default, consistent with iso-stress) or Voigt average of the region stiffnesses.
 !--------------------------------------------------------------------------------------------------
 submodule(phase:plastic) twintrip
@@ -53,7 +55,8 @@ submodule(phase:plastic) twintrip
     real(pREAL), dimension(6,6,4)   :: C_A                                                          !< alpha' stiffness per plane
     real(pREAL), dimension(5)       :: C_hP = 0.0_pREAL                                             !< user epsilon constants (else from the austenite, Martin 1972)
     logical :: user_C_hP = .false., Reuss = .true., alpha = .false., &
-               extendedDislocations = .false., omitDipoles = .false.
+               extendedDislocations = .false., omitDipoles = .false., &
+               open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
     integer :: sum_N_sl, sum_N_tw, sum_N_tr, o_fa = 0
     integer, allocatable, dimension(:,:) :: pair                                                    !< slip systems of the nucleation pair of each twin/trans system
@@ -207,6 +210,7 @@ module function plastic_twintrip_init() result(myPlasticity)
       prm%Gamma_sf = polynomial(pl,'Gamma_sf','T')
       prm%x_c  = pl%get_asReal('x_c')
       prm%V_cs = pl%get_asReal('V_cs')
+      prm%open_gate = pl%get_asBool('open_gate',defaultVal=.false.)
       if (prm%x_c  < 0.0_pREAL) extmsg = trim(extmsg)//' x_c'
       if (prm%V_cs < 0.0_pREAL) extmsg = trim(extmsg)//' V_cs'
     elseif (prm%extendedDislocations) then
@@ -946,14 +950,24 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
       do kk = 1, 12
         fd(kk) = 0.0_pREAL
         tau = math_tensordot(Mp,prm%P_tw(1:3,1:3,kk))
-        if (.not. (tau > tol_math_check .and. tau < tau_r)) cycle
-        P = exp(-(tau_hat/tau)**r(kk))
-        dP_dtau = r(kk)*(tau_hat/tau)**r(kk)/tau*P
+        if (.not. (tau > tol_math_check .and. (tau < tau_r .or. prm%open_gate))) cycle
+        if (prm%open_gate .and. tau_hat <= 0.0_pREAL) then                                          ! driving force exceeds the fault energy: no barrier
+          P = 1.0_pREAL
+          dP_dtau = 0.0_pREAL
+        else
+          P = exp(-(tau_hat/tau)**r(kk))
+          dP_dtau = r(kk)*(tau_hat/tau)**r(kk)/tau*P
+        end if
         s1 = prm%pair(1,kk); s2 = prm%pair(2,kk)
         N0 = (abs(gd(s2))*(stt%rho_mob(s1,en)+stt%rho_dip(s1,en)) &
             + abs(gd(s1))*(stt%rho_mob(s2,en)+stt%rho_dip(s2,en)))/(3.0_pREAL*L_n)
-        P_ncs = 1.0_pREAL - exp(-prm%V_cs/(K_B*T)*(tau_r-tau))
-        dP_ncs_dtau = prm%V_cs/(K_B*T)*(P_ncs - 1.0_pREAL)
+        if (prm%open_gate) then
+          P_ncs = 1.0_pREAL
+          dP_ncs_dtau = 0.0_pREAL
+        else
+          P_ncs = 1.0_pREAL - exp(-prm%V_cs/(K_B*T)*(tau_r-tau))
+          dP_ncs_dtau = prm%V_cs/(K_B*T)*(P_ncs - 1.0_pREAL)
+        end if
         V = PI/4.0_pREAL*Lambda(kk)**2*t_n(kk)
         c = w_g*V*P_ncs*P
         fd(kk) = c*N0
@@ -1062,7 +1076,7 @@ end subroutine kinetics_sl
 !> P_sl, n0_sl, P_tw; forestProjection, h_sl_sl, (h_sl_tw), (h_sl_tr), (h_tw_tw), (h_tr_tr);
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
-!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles] (see cp_twintrip_pack).
+!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1138,7 +1152,8 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     if (prm%alpha) sc([16,17,18]) = [prm%k_alpha, prm%G_s, prm%Delta_V]
     sc(19) = elastic_mu(ph,1,prm%isotropic_bound)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
-    blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles)]
+    blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
+            merge(1.0_pREAL,0.0_pREAL,prm%open_gate)]
 
     block
       integer :: l

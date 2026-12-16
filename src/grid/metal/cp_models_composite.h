@@ -368,7 +368,7 @@ struct cp_twintrip_param {
   int     rfam[3*CP_TT_RMAX];
   int     pair[24];                                                                                 // nucleation slip pair of each twin system (0-based)
   int     poly_n[3];
-  int     extended, omit_dipoles, reuss, pad;
+  int     extended, omit_dipoles, reuss, open_gate;
 };
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
@@ -521,18 +521,22 @@ struct cp_model_twintrip {
         for (int k = 0; k < 12; ++k) {
           fd[k] = O::c(0.0f);
           H tau = resolved<H>(p.Pv_tw + 6*k, Sm);
-          if (!(O::f(tau) > 1.0e-8f && O::f(tau - tau_r) < 0.0f)) continue;
+          if (!(O::f(tau) > 1.0e-8f && (O::f(tau - tau_r) < 0.0f || p.open_gate))) continue;
           H r  = kind == 0 ? O::ld(p.r_tw[k]) : O::ld(p.r_tr[k]);
-          H z  = r * O::lg(tau_hat / tau);                                                          // (tau_hat/tau)^r = exp(z)
           H P = O::c(0.0f), dP = O::c(0.0f);
-          if (O::f(z) < 80.0f) { H zr = O::ex(z); P = O::ex(-zr); dP = r * zr / tau * P; }
+          if (p.open_gate && O::f(tau_hat) <= 0.0f) P = O::c(1.0f);                                 // no barrier
+          else {
+            H z = r * O::lg(tau_hat / tau);                                                         // (tau_hat/tau)^r = exp(z)
+            if (O::f(z) < 80.0f) { H zr = O::ex(z); P = O::ex(-zr); dP = r * zr / tau * P; }
+          }
           const int s1 = p.pair[2*k], s2 = p.pair[2*k+1];
           H r1 = X[iRM+s1] + X[iRD+s1], r2 = X[iRM+s2] + X[iRD+s2];
           H N0 = (O::ab(gd[s2]) * r1 + O::ab(gd[s1]) * r2) / (O::c(3.0f) * Ln);
           H xn = aV * (tau_r - tau), Pn, dPn;                                                       // P_ncs = 1 - exp(-xn)
-          if (O::f(xn) < 1.0e-3f) Pn = xn * (O::c(1.0f) - xn * (O::c(0.5f) - xn / O::c(6.0f)));
+          if (p.open_gate) Pn = O::c(1.0f);
+          else if (O::f(xn) < 1.0e-3f) Pn = xn * (O::c(1.0f) - xn * (O::c(0.5f) - xn / O::c(6.0f)));
           else                    Pn = O::c(1.0f) - O::ex(-xn);
-          dPn = aV * (Pn - O::c(1.0f));
+          dPn = aV * (Pn - O::c(1.0f));                                                             // 0 for the open gate
           H Lam = kind == 0 ? D[dLT+k] : D[dLR+k];
           H V = O::ld(p.pi_4) * Lam * Lam * (kind == 0 ? O::ld(p.t_tw[k]) : O::ld(p.t_tr[k]));
           H c = w_g * V * Pn * P;
@@ -922,8 +926,8 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   cp_pair* sc[] = {&q->b_tw, &q->b_tr, &q->Q_cl, &q->omega, &q->Dg, &q->i_tw, &q->i_tr, &q->L_tw, &q->L_tr, &q->x_c,
                    &q->V_cs, &q->h, &q->V_mol, &q->rho, &q->delta_sl, &q->k_alpha, &q->G_s, &q->Delta_V, &q->mu, &q->nu};
   for (cp_pair* d : sc) *d = cp_to_pair(*b++);
-  q->extended = int(b[0]); q->omit_dipoles = int(b[1]);
-  b += 2;
+  q->extended = int(b[0]); q->omit_dipoles = int(b[1]); q->open_gate = int(b[2]);
+  b += 3;
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
