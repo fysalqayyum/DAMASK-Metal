@@ -18,6 +18,8 @@
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a))^(1/3) I.
 !> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
 !> cross-slip factor P_ncs of Wong et al. (2016); the rate is then set by exp(-(tau_hat/tau)^r) alone.
+!> Option C_backstress (C > 0): alpha' and all other regions carry different stresses,
+!> sigma_i = sigma + C (e - e_i), e: mean plastic strain; the average stress is unchanged (phase_stresses).
 !> Elasticity: Reuss (default, consistent with iso-stress) or Voigt average of the region stiffnesses.
 !--------------------------------------------------------------------------------------------------
 submodule(phase:plastic) twintrip
@@ -25,6 +27,7 @@ submodule(phase:plastic) twintrip
   real(pREAL), parameter :: &
     GAMMA_EPS = sqrt(0.125_pREAL), &                                                                !< shear of epsilon formation (a/sqrt(6) partial on every 2nd {111})
     F_MIN     = 1.0e-12_pREAL, &                                                                    !< regions with w <= F_MIN carry no slip
+    F_REG     = 1.0e-3_pREAL, &                                                                     !< regularizes 1/f_alpha in the back stress of alpha'
     W_FLOOR   = 1.0e-3_pREAL                                                                        !< lower bound of 1 - sum(f) in mean free paths
 
   type :: tRegions                                                                                  !< slip in one kind of product region (one region per {111} plane)
@@ -40,7 +43,7 @@ submodule(phase:plastic) twintrip
   type :: tParameters
     real(pREAL) :: &
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
-      k_alpha, G_s, Delta_V
+      k_alpha, G_s, Delta_V, C_bs
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
@@ -58,7 +61,7 @@ submodule(phase:plastic) twintrip
                extendedDislocations = .false., omitDipoles = .false., &
                open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
-    integer :: sum_N_sl, sum_N_tw, sum_N_tr, o_fa = 0
+    integer :: sum_N_sl, sum_N_tw, sum_N_tr, o_fa = 0, o_Z = 0
     integer, allocatable, dimension(:,:) :: pair                                                    !< slip systems of the nucleation pair of each twin/trans system
     character(len=:), allocatable :: isotropic_bound
     character(len=pSTRLEN), allocatable, dimension(:) :: output
@@ -296,6 +299,10 @@ module function plastic_twintrip_init() result(myPlasticity)
                     pl%get_asReal('C_13_eps'),pl%get_asReal('C_33_eps')]
     end if
 
+    prm%C_bs = pl%get_asReal('C_backstress',defaultVal=0.0_pREAL)
+    if (prm%C_bs < 0.0_pREAL)                             extmsg = trim(extmsg)//' C_backstress'
+    if (prm%C_bs > 0.0_pREAL .and. .not. prm%Al%plastic)  extmsg = trim(extmsg)//' C_backstress (needs slip in alpha'')'
+
     ! rotated basis stiffnesses: region stiffness is linear in the (possibly temperature dependent) constants
     do p = 1, 4
       do i = 1, 3
@@ -312,7 +319,7 @@ module function plastic_twintrip_init() result(myPlasticity)
     end do
 
 !--------------------------------------------------------------------------------------------------
-! state: rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a, [xi, gamma] per plastic region kind
+! state: rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a, [xi, gamma] per plastic region kind, (Z)
     Nmembers = count(material_ID_phase == ph)
     o = 3*prm%sum_N_sl + prm%sum_N_tw + prm%sum_N_tr
     if (prm%alpha) then
@@ -321,6 +328,9 @@ module function plastic_twintrip_init() result(myPlasticity)
     call regions_offsets(prm%Tw,o)
     call regions_offsets(prm%Ep,o)
     call regions_offsets(prm%Al,o)
+    if (prm%C_bs > 0.0_pREAL) then
+      prm%o_Z = o; o = o + 6
+    end if
     sizeState = o
     call phase_allocateState(plasticState(ph),Nmembers,sizeState,sizeState,0)
     deallocate(plasticState(ph)%dotState)
@@ -349,6 +359,8 @@ module function plastic_twintrip_init() result(myPlasticity)
     call regions_state(prm%Tw)
     call regions_state(prm%Ep)
     call regions_state(prm%Al)
+    if (prm%C_bs > 0.0_pREAL) &
+      plasticState(ph)%atol(prm%o_Z+1:prm%o_Z+6) = pl%get_asReal('atol_misfit',defaultVal=1.0e-7_pREAL)
     if (any(plasticState(ph)%atol < 0.0_pREAL)) extmsg = trim(extmsg)//' atol'
 
     allocate(dst%tau_pass (prm%sum_N_sl,Nmembers),source=0.0_pREAL)
@@ -488,6 +500,8 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
   real(pREAL), dimension(param(ph)%sum_N_tw) :: fd_tw
   real(pREAL), dimension(param(ph)%sum_N_tr) :: fd_tr
   real(pREAL), dimension(4) :: gT, gE, gA, fd_a
+  real(pREAL), dimension(3,3) :: M_o, M_a, Lp, Lp_a
+  real(pREAL) :: f
 
 
   associate(prm => param(ph), stt => state(ph), dst => dependentState(ph))
@@ -497,11 +511,16 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
     nu = elastic_nu(ph,en,prm%isotropic_bound)
     T  = thermal_T(ph,en)
 
-    call kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,fd_a=fd_a)
+    call phase_stresses(Mp,ph,en,M_o,M_a)
+    if (prm%C_bs > 0.0_pREAL) then
+      call kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp=Lp,fd_a=fd_a,Lp_a=Lp_a)
+    else
+      call kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,fd_a=fd_a)
+    end if
     agd = abs(gd)
 
     do i = 1, ns
-      tau = math_tensordot(Mp,prm%P_sl(1:3,1:3,i))
+      tau = math_tensordot(M_o,prm%P_sl(1:3,1:3,i))
       if (dEq0(tau) .or. prm%omitDipoles) then
         d_hat = dst%Lambda_sl(i,en)
         dot_rho_dip_formation(i) = 0.0_pREAL
@@ -514,7 +533,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
       if (dEq(d_hat,prm%d_caron(i))) then
         dot_rho_dip_climb(i) = 0.0_pREAL
       else
-        sigma_cl = dot_product(prm%n0_sl(1:3,i),matmul(Mp,prm%n0_sl(1:3,i)))
+        sigma_cl = dot_product(prm%n0_sl(1:3,i),matmul(M_o,prm%n0_sl(1:3,i)))
         if (prm%extendedDislocations) then
           b_d = 24.0_pREAL*PI*(1.0_pREAL - nu)/(2.0_pREAL + nu) * prm%Gamma_sf%at(T) / (mu*prm%b_sl(i))
         else
@@ -537,6 +556,11 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
     call regions_dot(prm%Tw,gT)
     call regions_dot(prm%Ep,gE)
     call regions_dot(prm%Al,gA)
+    if (prm%C_bs > 0.0_pREAL) then                                                                  ! dZ/dt = f (d_o - d_alpha), d_o: mean of all other regions
+      f = sum(max(stt%f_a(:,en),0.0_pREAL))
+      dotState(prm%o_Z+1:prm%o_Z+6) = (f*math_33toVoigt6_stress(math_symmetric33(Lp)) &
+                                       - math_33toVoigt6_stress(math_symmetric33(Lp_a)))/max(1.0_pREAL-f,W_FLOOR)
+    end if
 
   end associate
 
@@ -819,6 +843,10 @@ module subroutine plastic_twintrip_result(ph,group)
           end do
           call result_writeDataset(w,group,trim(prm%output(ou)),'volume fraction per {111} plane','m³/m³')
           deallocate(w)
+        case('misfit')
+          if (prm%C_bs > 0.0_pREAL) &
+            call result_writeDataset(plasticState(ph)%state(prm%o_Z+1:prm%o_Z+6,:),group,'misfit', &
+                                     'f_alpha times plastic strain of the other regions minus alpha'' (11,22,33,23,13,12)','1')
         case('xi_sl_tw','xi_sl_eps','xi_sl_alpha','gamma_sl_tw','gamma_sl_eps','gamma_sl_alpha')
           call regions_result(trim(prm%output(ou)))
       end select
@@ -849,11 +877,41 @@ end subroutine plastic_twintrip_result
 
 
 !--------------------------------------------------------------------------------------------------
+!> @brief Mandel stress in alpha' (M_a) and in all other regions (M_o) from the back stress.
+!> @details State Z = f (e_o - e_alpha), f = sum(f_a), e: mean plastic strains. alpha' that has just formed
+!> inherits e_o, which makes dZ/dt = f (d_o - d_alpha) free of a transformation term.
+!> M_a = Mp + C (1-f) Z/f, M_o = Mp - C Z, hence f M_a + (1-f) M_o = Mp (1/f regularized by F_REG).
+!--------------------------------------------------------------------------------------------------
+pure subroutine phase_stresses(Mp,ph,en,M_o,M_a)
+
+  real(pREAL), dimension(3,3), intent(in)  :: Mp
+  integer,                     intent(in)  :: ph, en
+  real(pREAL), dimension(3,3), intent(out) :: M_o, M_a
+
+  real(pREAL), dimension(3,3) :: Z
+  real(pREAL) :: f
+
+
+  M_o = Mp
+  M_a = Mp
+  associate(prm => param(ph), stt => state(ph))
+    if (.not. prm%C_bs > 0.0_pREAL) return
+    f = sum(max(stt%f_a(:,en),0.0_pREAL))
+    Z = math_Voigt6to33_stress(plasticState(ph)%state(prm%o_Z+1:prm%o_Z+6,en))
+    M_o = Mp - prm%C_bs*Z
+    M_a = Mp + prm%C_bs*(1.0_pREAL-f)/(f+F_REG)*Z
+  end associate
+
+end subroutine phase_stresses
+
+
+!--------------------------------------------------------------------------------------------------
 !> @brief Slip, twinning and transformation rates and (optionally) Lp and dLp/dMp.
 !> @details gd: austenite slip rates (signed), fd_tw, fd_tr: df/dt, gT/gE/gA: sum of |slip rates| in
-!> the twin/epsilon/alpha' region of each plane, fd_a: alpha' rates, nT/nE/nA: sum n |gd| per family.
+!> the twin/epsilon/alpha' region of each plane, fd_a: alpha' rates, nT/nE/nA: sum n |gd| per family,
+!> Lp_a: contribution of slip in alpha' to Lp. The back stress depends on the state only: dM_o/dMp = dM_a/dMp = I.
 !--------------------------------------------------------------------------------------------------
-subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
+subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,Lp_a)
 
   real(pREAL), dimension(3,3), intent(in) :: Mp
   real(pREAL),                 intent(in) :: T
@@ -866,19 +924,22 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
   real(pREAL), dimension(3,3,3,3), intent(out), optional :: dLp_dMp
   real(pREAL), dimension(4),       intent(out), optional :: fd_a
   real(pREAL), dimension(:,:),     intent(out), optional :: nT, nE, nA
+  real(pREAL), dimension(3,3),     intent(out), optional :: Lp_a
 
+  real(pREAL), dimension(3,3) :: M_o, M_a
   real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd
   real(pREAL), dimension(4) :: wT, wE, wA, S_p
   real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat
   integer :: k, l, m, n, i, p
-  logical :: deriv
+  logical :: flow, deriv
 
 
-  deriv = present(Lp)
-  if (deriv) then
-    Lp = 0.0_pREAL
-    dLp_dMp = 0.0_pREAL
-  end if
+  flow  = present(Lp)
+  deriv = present(dLp_dMp)
+  if (flow)  Lp = 0.0_pREAL
+  if (deriv) dLp_dMp = 0.0_pREAL
+  if (present(Lp_a)) Lp_a = 0.0_pREAL
+  call phase_stresses(Mp,ph,en,M_o,M_a)
 
   associate(prm => param(ph), stt => state(ph), dst => dependentState(ph))
 
@@ -886,11 +947,12 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
     w_g = max(w_g,0.0_pREAL)
 
     ! austenite slip
-    call kinetics_sl(Mp,T,ph,en,gd,dgd)
-    if (deriv) then
+    call kinetics_sl(M_o,T,ph,en,gd,dgd)
+    if (flow) then
       do i = 1, prm%sum_N_sl
         if (dEq0(gd(i))) cycle
         Lp = Lp + w_g*gd(i)*prm%P_sl(1:3,1:3,i)
+        if (.not. deriv) cycle
         forall (k=1:3,l=1:3,m=1:3,n=1:3) &
           dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + w_g*dgd(i)*prm%P_sl(k,l,i)*prm%P_sl(m,n,i)
       end do
@@ -915,9 +977,9 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
     end if
 
     ! slip in the product regions
-    call regions_kinetics(prm%Tw,wT,gT,nT)
-    call regions_kinetics(prm%Ep,wE,gE,nE)
-    call regions_kinetics(prm%Al,wA,gA,nA)
+    call regions_kinetics(prm%Tw,M_o,wT,gT,nT)
+    call regions_kinetics(prm%Ep,M_o,wE,gE,nE)
+    call regions_kinetics(prm%Al,M_a,wA,gA,nA,Lp_a)
 
     ! alpha' at epsilon lamellae sheared on the other planes
     if (present(fd_a)) then
@@ -949,7 +1011,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
     associate(prm => param(ph), stt => state(ph))
       do kk = 1, 12
         fd(kk) = 0.0_pREAL
-        tau = math_tensordot(Mp,prm%P_tw(1:3,1:3,kk))
+        tau = math_tensordot(M_o,prm%P_tw(1:3,1:3,kk))
         if (.not. (tau > tol_math_check .and. (tau < tau_r .or. prm%open_gate))) cycle
         if (prm%open_gate .and. tau_hat <= 0.0_pREAL) then                                          ! driving force exceeds the fault energy: no barrier
           P = 1.0_pREAL
@@ -971,12 +1033,12 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
         V = PI/4.0_pREAL*Lambda(kk)**2*t_n(kk)
         c = w_g*V*P_ncs*P
         fd(kk) = c*N0
+        if (flow) Lp = Lp + gamma_char(kk)*fd(kk)*prm%P_tw(1:3,1:3,kk)
         if (.not. deriv) cycle
         dfd_dtau = w_g*V*N0*(P*dP_ncs_dtau + P_ncs*dP_dtau)
         dN0_dMp = (sign(1.0_pREAL,gd(s2))*dgd(s2)*(stt%rho_mob(s1,en)+stt%rho_dip(s1,en))*prm%P_sl(1:3,1:3,s2) &
                  + sign(1.0_pREAL,gd(s1))*dgd(s1)*(stt%rho_mob(s2,en)+stt%rho_dip(s2,en))*prm%P_sl(1:3,1:3,s1)) &
                 / (3.0_pREAL*L_n)
-        Lp = Lp + gamma_char(kk)*fd(kk)*prm%P_tw(1:3,1:3,kk)
         forall (k=1:3,l=1:3,m=1:3,n=1:3) &
           dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + gamma_char(kk)*prm%P_tw(k,l,kk) &
                                                * (dfd_dtau*prm%P_tw(m,n,kk) + c*dN0_dMp(m,n))
@@ -985,11 +1047,13 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
   end subroutine nucleation
 
   !> power-law slip in the product regions of one kind
-  subroutine regions_kinetics(R,w,g,nG)
+  subroutine regions_kinetics(R,M_R,w,g,nG,Lp_R)
     type(tRegions),              intent(in) :: R
+    real(pREAL), dimension(3,3), intent(in) :: M_R                                                  !< Mandel stress in these regions
     real(pREAL), dimension(4),   intent(in) :: w
     real(pREAL), dimension(4),   intent(out) :: g
     real(pREAL), dimension(:,:), intent(out), optional :: nG
+    real(pREAL), dimension(3,3), intent(inout), optional :: Lp_R                                    !< sum of their contributions to Lp
     real(pREAL) :: tau, xi, gg, dg
     integer :: pp, j, f
     g = 0.0_pREAL
@@ -999,17 +1063,18 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA)
       if (w(pp) <= F_MIN) cycle
       do j = 1, R%N_sys
         f = R%fam(j)
-        tau = math_tensordot(Mp,R%P(1:3,1:3,j,pp))
+        tau = math_tensordot(M_R,R%P(1:3,1:3,j,pp))
         xi  = plasticState(ph)%state(R%o_xi+R%N_fam*(pp-1)+f,en)
         gg  = sign(R%dot_gamma_0(f)*(abs(tau)/xi)**R%n(f),tau)
         g(pp) = g(pp) + abs(gg)
         if (present(nG)) nG(f,pp) = nG(f,pp) + R%n(f)*abs(gg)
-        if (deriv .and. dNeq0(gg)) then
-          Lp = Lp + w(pp)*gg*R%P(1:3,1:3,j,pp)
-          dg = w(pp)*gg*R%n(f)/tau
-          forall (k=1:3,l=1:3,m=1:3,n=1:3) &
-            dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + dg*R%P(k,l,j,pp)*R%P(m,n,j,pp)
-        end if
+        if (.not. (flow .and. dNeq0(gg))) cycle
+        Lp = Lp + w(pp)*gg*R%P(1:3,1:3,j,pp)
+        if (present(Lp_R)) Lp_R = Lp_R + w(pp)*gg*R%P(1:3,1:3,j,pp)
+        if (.not. deriv) cycle
+        dg = w(pp)*gg*R%n(f)/tau
+        forall (k=1:3,l=1:3,m=1:3,n=1:3) &
+          dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + dg*R%P(k,l,j,pp)*R%P(m,n,j,pp)
       end do
     end do
   end subroutine regions_kinetics
@@ -1071,12 +1136,12 @@ end subroutine kinetics_sl
 !--------------------------------------------------------------------------------------------------
 !> @brief Upload the model of a phase to the GPU constitutive kernel (cp_model_twintrip,
 !> cp_models_composite.h). Returns the GPU handle or a negative number if the phase stays on the CPU.
-!> @details dims = [N_tw, N_tr, alpha', N_sys/N_fam of the twin, epsilon, alpha' regions, Reuss, sizeState],
+!> @details dims = [N_tw, N_tr, alpha' (2: with back stress), N_sys/N_fam of the twin, epsilon, alpha' regions, Reuss, sizeState],
 !> blob = [13 region compliances (Reuss) or stiffnesses (Voigt): austenite, twin p, epsilon p, alpha' p;
 !> P_sl, n0_sl, P_tw; forestProjection, h_sl_sl, (h_sl_tw), (h_sl_tr), (h_tw_tw), (h_tr_tr);
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
-!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate] (see cp_twintrip_pack).
+!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1153,7 +1218,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     sc(19) = elastic_mu(ph,1,prm%isotropic_bound)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
-            merge(1.0_pREAL,0.0_pREAL,prm%open_gate)]
+            merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs]
 
     block
       integer :: l
@@ -1166,7 +1231,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     end block
     if (reason == '') then
       handle = Metal_cpAddPhaseTwintrip(Metal_ctx, &
-                                        int([prm%sum_N_tw,prm%sum_N_tr,merge(1,0,prm%alpha), &
+                                        int([prm%sum_N_tw,prm%sum_N_tr,merge(merge(2,1,prm%C_bs > 0.0_pREAL),0,prm%alpha), &
                                              prm%Tw%N_sys,prm%Tw%N_fam,prm%Ep%N_sys,prm%Ep%N_fam,prm%Al%N_sys,prm%Al%N_fam, &
                                              merge(1,0,prm%Reuss),plasticState(ph)%sizeState],C_INT), &
                                         int(size(blob),C_INT),C66,blob,plasticState(ph)%atol,numerics)
@@ -1197,7 +1262,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     associate(prm => param(ph), dst => dependentState(ph))
     x_saved = plasticState(ph)%state(:,1)
     open(newunit=u,file=fname,access='stream',form='unformatted',status='replace')
-    write(u) int([prm%sum_N_tw,prm%sum_N_tr,merge(1,0,prm%alpha),prm%Tw%N_sys,prm%Tw%N_fam,prm%Ep%N_sys,prm%Ep%N_fam, &
+    write(u) int([prm%sum_N_tw,prm%sum_N_tr,merge(merge(2,1,prm%C_bs > 0.0_pREAL),0,prm%alpha),prm%Tw%N_sys,prm%Tw%N_fam,prm%Ep%N_sys,prm%Ep%N_fam, &
                   prm%Al%N_sys,prm%Al%N_fam,merge(1,0,prm%Reuss),NS],C_INT), int(size(blob),C_INT)
     write(u) C66, blob, plasticState(ph)%atol, int(N_SAMPLES,C_INT)
     k_rnd = 0
@@ -1215,6 +1280,8 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
         end if
       end if
       call region_state(prm%Tw); call region_state(prm%Ep); call region_state(prm%Al)
+      if (prm%C_bs > 0.0_pREAL) &
+        x_g(prm%o_Z+1:prm%o_Z+6) = 0.1_pREAL*sum(x_g(prm%o_fa+1:prm%o_fa+4))*[(rnd()-0.5_pREAL,f=1,6)]
       sc_M = 5.0e7_pREAL + 5.5e8_pREAL*rnd()
       Mp = reshape([(rnd()-0.5_pREAL,f=1,9)],[3,3])
       Mp = sc_M*(Mp + transpose(Mp))

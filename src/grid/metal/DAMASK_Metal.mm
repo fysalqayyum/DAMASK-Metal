@@ -939,7 +939,7 @@ int C_Metal_cp_add_phase_twintrip(void* p, const int* dims, int n_blob, const do
     CPPhase ph;
     ph.model = CP_MODEL_TWINTRIP; ph.N = 12; ph.Np = 12;
     for (int k = 0; k < 9; ++k) ph.tt[k] = dims[k];
-    ph.n_state = dims[10] + 60 + dims[0] + dims[1] + dims[2];
+    ph.n_state = dims[10] + 60 + dims[0] + dims[1] + (dims[2] > 0 ? 1 : 0);
     bool known = false;
 #define CP_TT_KNOWN(q1,q2,q3,q4,q5,q6,q7,q8,q9) known = known || (dims[0]==q1 && dims[1]==q2 && dims[2]==q3 && dims[3]==q4 && dims[4]==q5 \
                                                       && dims[5]==q6 && dims[6]==q7 && dims[7]==q8 && dims[8]==q9);
