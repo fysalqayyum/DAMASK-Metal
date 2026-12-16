@@ -18,6 +18,9 @@
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a))^(1/3) I.
 !> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
 !> cross-slip factor P_ncs of Wong et al. (2016); the rate is then set by exp(-(tau_hat/tau)^r) alone.
+!> Option alpha_stress_driven: Delta_G_alpha(T) - max_v V_mol sigma:(n_v (x) d_v) replaces Delta_G_alpha(T)
+!> (Patel & Cohen 1953), with the 6 of 24 variants v that belong to epsilon plane p and the stress in the
+!> austenite; n, d: habit plane normal and shape strain vector, incl. its dilatation.
 !> Option C_backstress (C > 0): alpha' and all other regions carry different stresses,
 !> sigma_i = sigma + C (e - e_i), e: mean plastic strain; the average stress is unchanged (phase_stresses).
 !> Elasticity: Reuss (default, consistent with iso-stress) or Voigt average of the region stiffnesses.
@@ -59,8 +62,10 @@ submodule(phase:plastic) twintrip
     real(pREAL), dimension(5)       :: C_hP = 0.0_pREAL                                             !< user epsilon constants (else from the austenite, Martin 1972)
     logical :: user_C_hP = .false., Reuss = .true., alpha = .false., &
                extendedDislocations = .false., omitDipoles = .false., &
+               alpha_stress = .false., &                                                            !< work of the stress on the alpha' shape strain in the driving force
                open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
+    real(pREAL), dimension(3,3,6,4) :: U_a = 0.0_pREAL                                              !< V_mol n (x) d of the alpha' variants (6 per {111} plane), parent frame
     integer :: sum_N_sl, sum_N_tw, sum_N_tr, o_fa = 0, o_Z = 0
     integer, allocatable, dimension(:,:) :: pair                                                    !< slip systems of the nucleation pair of each twin/trans system
     character(len=:), allocatable :: isotropic_bound
@@ -286,6 +291,10 @@ module function plastic_twintrip_init() result(myPlasticity)
         prm%Delta_V = pl%get_asReal('Delta_V_alpha',defaultVal=0.03_pREAL)
         if (prm%G_s <= 0.0_pREAL)     extmsg = trim(extmsg)//' G_s'
         if (prm%Delta_V < 0.0_pREAL)  extmsg = trim(extmsg)//' Delta_V_alpha'
+        prm%alpha_stress = pl%get_asBool('alpha_stress_driven',defaultVal=.false.)
+        if (prm%alpha_stress) &
+          call variants_init(prm%U_a,prm%V_mol,prm%n0_sl,pl%get_as1dReal('n_alpha',requiredSize=3), &
+                             pl%get_as1dReal('d_alpha',requiredSize=3),pl%get_as1dReal('p_alpha',requiredSize=3))
         call regions_init(prm%Al,'alpha',pl%get_as1dInt('N_sl_alpha',defaultVal=emptyIntArray),'cI',0.0_pREAL)
         C = crystal_assembleStiffness(pl%get_asReal('C_11_alpha'),pl%get_asReal('C_12_alpha'), &
                                       pl%get_asReal('C_44_alpha'),lattice='cI')
@@ -414,6 +423,39 @@ module function plastic_twintrip_init() result(myPlasticity)
       R%P(1:3,1:3,j,pp) = matmul(matmul(R%Q(1:3,1:3,pp),P0(1:3,1:3,j)),transpose(R%Q(1:3,1:3,pp)))
     end do; end do
   end subroutine regions_init
+
+  !> V_mol n (x) d of the 24 cubic equivalents of one alpha' variant (habit plane normal n, shape strain
+  !> vector d), sorted by the {111} plane p that is parallel to {110}alpha', i.e. by the epsilon plane
+  subroutine variants_init(U,V_mol,n0,n,d,p)
+    real(pREAL), dimension(3,3,6,4), intent(out) :: U
+    real(pREAL),                     intent(in)  :: V_mol
+    real(pREAL), dimension(:,:),     intent(in)  :: n0                                              !< {111} plane normals of the slip systems
+    real(pREAL), dimension(3),       intent(in)  :: n, d, p
+    real(pREAL), dimension(3,3) :: R
+    real(pREAL), dimension(4) :: c
+    integer, dimension(4) :: N_v
+    integer :: a, b, s, q
+    U = 0.0_pREAL
+    if (norm2(n) <= 0.0_pREAL) extmsg = trim(extmsg)//' n_alpha'
+    if (norm2(d) <= 0.0_pREAL) extmsg = trim(extmsg)//' d_alpha'
+    if (.not. all(dEq(abs(p),abs(p(1)))) .or. .not. abs(p(1)) > 0.0_pREAL) extmsg = trim(extmsg)//' p_alpha ({111})'
+    if (extmsg /= '') return
+    N_v = 0
+    do a = 1, 3; do b = 1, 3                                                                        ! 24 proper cubic rotations: signed permutations, det = 1
+      if (a == b) cycle
+      do s = 0, 3
+        R = 0.0_pREAL
+        R(1,a) = merge(-1.0_pREAL,1.0_pREAL,btest(s,0))
+        R(2,b) = merge(-1.0_pREAL,1.0_pREAL,btest(s,1))
+        R(3,1:3) = math_cross(R(1,1:3),R(2,1:3))
+        c = [(abs(dot_product(matmul(R,p),n0(1:3,3*q-2))),q=1,4)]
+        q = maxloc(c,1)
+        N_v(q) = N_v(q) + 1
+        U(1:3,1:3,N_v(q),q) = V_mol*math_outer(matmul(R,n)/norm2(n),matmul(R,d))
+      end do
+    end do; end do
+    if (any(N_v /= 6)) error stop 'twintrip: alpha'' variants per plane'
+  end subroutine variants_init
 
   subroutine regions_offsets(R,o)
     type(tRegions), intent(inout) :: R
@@ -929,7 +971,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
   real(pREAL), dimension(3,3) :: M_o, M_a
   real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd
   real(pREAL), dimension(4) :: wT, wE, wA, S_p
-  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat
+  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG
   integer :: k, l, m, n, i, p
   logical :: flow, deriv
 
@@ -989,7 +1031,10 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
           S_p(p) = wE(p)*gE(p) + GAMMA_EPS*sum(fd_tr(3*p-2:3*p))
         end do
         do p = 1, 4
-          fd_a(p) = prm%k_alpha/(1.0_pREAL + exp(prm%Delta_G_alpha%at(T)/prm%G_s)) &
+          dG = prm%Delta_G_alpha%at(T)
+          if (prm%alpha_stress) &                                                                   ! best variant of the plane, stress in the austenite
+            dG = dG - maxval([(math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)),i=1,6)])
+          fd_a(p) = prm%k_alpha/(1.0_pREAL + exp(dG/prm%G_s)) &
                   * wE(p)*(sum(S_p) - S_p(p))
         end do
       end if
@@ -1141,7 +1186,7 @@ end subroutine kinetics_sl
 !> P_sl, n0_sl, P_tw; forestProjection, h_sl_sl, (h_sl_tw), (h_sl_tr), (h_tw_tw), (h_tr_tr);
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
-!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress] (see cp_twintrip_pack).
+!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1218,7 +1263,8 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     sc(19) = elastic_mu(ph,1,prm%isotropic_bound)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
-            merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs]
+            merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
+            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216])]
 
     block
       integer :: l

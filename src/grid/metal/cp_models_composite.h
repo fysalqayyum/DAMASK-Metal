@@ -364,11 +364,12 @@ struct cp_twintrip_param {
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
+  cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   float   atol[CP_TT_NDMAX];
   int     rfam[3*CP_TT_RMAX];
   int     pair[24];                                                                                 // nucleation slip pair of each twin system (0-based)
   int     poly_n[3];
-  int     extended, omit_dipoles, reuss, open_gate;
+  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, pad[3];
 };
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
@@ -592,8 +593,17 @@ struct cp_model_twintrip {
         if (NTR > 0) Sp[q] = Sp[q] + O::ld(p.gamma_eps) * (fd_tr[3*q] + fd_tr[3*q+1] + fd_tr[3*q+2]);
         St = St + Sp[q];
       }
-      H ka = O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(poly<H>(p, 2, T) / O::ld(p.G_s)));
-      for (int q = 0; q < 4; ++q) fd_a[q] = ka * wE[q] * (St - Sp[q]);
+      const H dG0 = poly<H>(p, 2, T);
+      H ka = O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(dG0 / O::ld(p.G_s)));
+      for (int q = 0; q < 4; ++q) {
+        if (p.alpha_stress) {                                                                       // best variant of the plane, stress in the austenite
+          H U = resolved<H>(p.Ua + 36*q, Sm);
+          for (int v = 1; v < 6; ++v) { H u = resolved<H>(p.Ua + 6*(v+6*q), Sm); if (O::f(u - U) > 0.0f) U = u; }
+          const H x = (dG0 - U) / O::ld(p.G_s);
+          ka = O::f(x) < 80.0f ? O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
+        }
+        fd_a[q] = ka * wE[q] * (St - Sp[q]);
+      }
     }
     if (AL && mode > 0) for (int q = 0; q < 9*(mode == 1 ? 6 : 9); ++q) Km[q] *= J(O::f(j2));       // dLp/dS = j^2 dLp/dMp
   }
@@ -986,8 +996,10 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
                    &q->V_cs, &q->h, &q->V_mol, &q->rho, &q->delta_sl, &q->k_alpha, &q->G_s, &q->Delta_V, &q->mu, &q->nu};
   for (cp_pair* d : sc) *d = cp_to_pair(*b++);
   q->extended = int(b[0]); q->omit_dipoles = int(b[1]); q->open_gate = int(b[2]);
-  q->C_bs = cp_to_pair(b[3]);
-  b += 4;
+  q->C_bs = cp_to_pair(b[3]); q->alpha_stress = int(b[4]);
+  b += 5;
+  for (int v = 0; v < 24; ++v) voigt(b+9*v, q->Ua+6*v);
+  b += 216;
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
