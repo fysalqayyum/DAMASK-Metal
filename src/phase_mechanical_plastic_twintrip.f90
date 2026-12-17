@@ -16,7 +16,9 @@
 !> alpha' forms where epsilon lamellae on plane p are sheared on the other planes (Olson-Cohen type
 !> intersection kinetics) with a driving force factor 1/(1+exp(Delta_G_alpha(T)/G_s)); its volume
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I, with
-!> Delta_V_eps = 0 by default.
+!> Delta_V_eps = 0 by default. With Delta_V_eps /= 0 the mean stress also does work on this volume change:
+!> Delta_G(T) - V_mol Delta_V_eps tr(sigma)/3 replaces Delta_G(T) in the barrier tau_hat of gamma->epsilon
+!> (contraction: compression helps, tension hinders).
 !> Option chi_alpha (0..1): share of the epsilon shear on plane p itself that also forms alpha' there, i.e.
 !> inside a single set of epsilon bands; 0 (default): only at intersections, 1: no difference between planes.
 !> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
@@ -1085,7 +1087,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
   real(pREAL), dimension(3,3) :: M_o, M_a
   real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd
   real(pREAL), dimension(4) :: wT, wE, wA, S_p
-  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG, amp
+  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG, amp, dth
   real(pREAL), dimension(6) :: F_v
   real(pREAL), dimension(3,3) :: E, dA, dsgd
   real(pREAL), dimension(3,3,6) :: W
@@ -1131,11 +1133,18 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
     end if
     if (prm%sum_N_tw > 0) then
       tau_hat = 3.0_pREAL*prm%b_tw(1)*mu/prm%L_tw + Gamma_sf/(3.0_pREAL*prm%b_tw(1))
+      dth = 0.0_pREAL
       call nucleation(fd_tw,prm%r,prm%L_tw,prm%t_tw,dst%Lambda_tw(:,en),prm%gamma_char_tw)
     end if
     if (prm%sum_N_tr > 0) then
+      dG = prm%Delta_G%at(T)
+      dth = 0.0_pREAL
+      if (dNeq0(prm%Delta_V_eps)) then                                                              ! work of the mean stress on the volume change of epsilon
+        dG  = dG - prm%V_mol*prm%Delta_V_eps*math_trace33(M_o)/3.0_pREAL
+        dth = -(prm%h/prm%V_mol - 2.0_pREAL*prm%rho)*prm%V_mol*prm%Delta_V_eps/(9.0_pREAL*prm%b_tr(1)) ! d tau_hat/d M_kk
+      end if
       tau_hat = 3.0_pREAL*prm%b_tr(1)*mu/prm%L_tr &
-              + (Gamma_sf + (prm%h/prm%V_mol - 2.0_pREAL*prm%rho)*prm%Delta_G%at(T))/(3.0_pREAL*prm%b_tr(1))
+              + (Gamma_sf + (prm%h/prm%V_mol - 2.0_pREAL*prm%rho)*dG)/(3.0_pREAL*prm%b_tr(1))
       if (dstrain) then
         dfd_tr = 0.0_pREAL
         call nucleation(fd_tr,prm%s,prm%L_tr,prm%t_tr,dst%Lambda_tr(:,en),spread(GAMMA_EPS,1,12),dfd_tr)
@@ -1243,13 +1252,13 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
 
   !> volume fraction rates of twins or epsilon (Wong et al. 2016) with |dot_gamma_sl| in the nucleation
   !> rate; adds gamma_char fd P_tw to Lp and its tangent, including the nucleation-rate dependence;
-  !> dfd_dM: d fd/d Mp (entries of inactive systems are left as they are)
+  !> dfd_dM: d fd/d Mp (entries of inactive systems are left as they are); dth (host): d tau_hat/d Mp_kk
   subroutine nucleation(fd,r,L_n,t_n,Lambda,gamma_char,dfd_dM)
     real(pREAL), dimension(12), intent(out) :: fd
     real(pREAL), dimension(12), intent(in)  :: r, t_n, Lambda, gamma_char
     real(pREAL), dimension(3,3,12), intent(inout), optional :: dfd_dM
     real(pREAL),                intent(in)  :: L_n
-    real(pREAL) :: tau, P, dP_dtau, P_ncs, dP_ncs_dtau, N0, V, c, dfd_dtau
+    real(pREAL) :: tau, P, dP_dtau, P_ncs, dP_ncs_dtau, N0, V, c, dfd_dtau, dfd_dp
     real(pREAL), dimension(3,3) :: dN0_dMp
     integer :: kk, s1, s2
     associate(prm => param(ph), stt => state(ph))
@@ -1287,6 +1296,12 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
           dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + gamma_char(kk)*prm%P_tw(k,l,kk) &
                                                * (dfd_dtau*prm%P_tw(m,n,kk) + c*dN0_dMp(m,n))
         if (present(dfd_dM)) dfd_dM(1:3,1:3,kk) = dfd_dtau*prm%P_tw(1:3,1:3,kk) + c*dN0_dMp
+        if (dNeq0(dth) .and. dNeq0(dP_dtau)) then                                                   ! barrier depends on the mean stress
+          dfd_dp = -w_g*V*N0*P_ncs*dP_dtau*tau/tau_hat*dth
+          forall (k=1:3,l=1:3,m=1:3) &
+            dLp_dMp(k,l,m,m) = dLp_dMp(k,l,m,m) + gamma_char(kk)*prm%P_tw(k,l,kk)*dfd_dp
+          if (present(dfd_dM)) dfd_dM(1:3,1:3,kk) = dfd_dM(1:3,1:3,kk) + dfd_dp*math_I3
+        end if
       end do
     end associate
   end subroutine nucleation

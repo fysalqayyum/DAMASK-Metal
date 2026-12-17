@@ -39,7 +39,7 @@ static bool shape_check(const cp_twintrip_param& p_in, std::vector<double> X, do
   const double S[6] = {3.0e8, -1.0e8, 0.5e8, 0.7e8, -0.4e8, 0.2e8};
   double D[M::NDEP];
   M::template dependent<double>(p, X.data(), nullptr, T, D);                                        // kept fixed: constant Mp = j^2 S
-  const double j2 = D[M::dJ2], Vm = cp_ldJ<double>(p.V_mol), dVe = cp_ldJ<double>(p.Delta_V_eps);
+  const double j2 = D[M::A1 ? int(M::dJ2) : 0], Vm = cp_ldJ<double>(p.V_mol), dVe = cp_ldJ<double>(p.Delta_V_eps);
   double u[6], ub = -1e300, us = -1e300;
   int vb = -1;
   for (int v = 0; v < 6; ++v) {                                                                     // work on the strain not yet supplied by epsilon

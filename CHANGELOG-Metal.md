@@ -42,7 +42,8 @@ Versions are named `<DAMASK version>-metal.<n>`.
     alpha' variants enters Lp, for the epsilon route less the shear that the epsilon has supplied already, with
     the consistent tangent; all 6 variants of a plane then form at their own rate, so `k_alpha` has to be refitted;
     the volume part stays in the eigenstrain (`Delta_V_alpha`, which should agree with n.d of the shape strain);
-  - `Delta_V_eps`: volume change of epsilon in the eigenstrain. Without alpha' such a phase runs on the CPU.
+  - `Delta_V_eps`: volume change of epsilon in the eigenstrain, and the work of the mean stress on it in the
+    barrier of gamma->epsilon (Delta_G(T) - V_mol Delta_V_eps tr(sigma)/3), with the tangent term. Without alpha' such a phase runs on the CPU.
 
 ## 3.1.0-metal.1: first public version
 

@@ -508,6 +508,7 @@ struct cp_model_twintrip {
     if (O::f(w_g) < 0.0f) w_g = O::c(0.0f);
     const H kT = O::ld(p.k_B) * T;
     const bool strain = AL && p.shape && mode >= 0 && !La;                                          // alpha' shape strain in Lp
+    const H third = O::ld(p.two_thirds) * O::c(0.5f);
     const int nc = mode == 1 ? 6 : 9;
     J dS[36], dsg[9];                                                                               // d S_p/d M per plane, d sum|gd|/d M
     if (strain && mode > 0) { for (int q = 0; q < 36; ++q) dS[q] = J(0); for (int q = 0; q < 9; ++q) dsg[q] = J(0); }
@@ -552,13 +553,20 @@ struct cp_model_twintrip {
         if ((kind == 0 && NTW == 0) || (kind == 1 && NTR == 0)) continue;
         CP_THREAD H* fd = kind == 0 ? fd_tw : fd_tr;
         H tau_hat, Ln;
+        J dth = J(0);                                                                               // d tau_hat/d M_kk
         if (kind == 0) {
           Ln = O::ld(p.L_tw);
           tau_hat = O::c(3.0f) * O::ld(p.b_tw) * mu / Ln + Gsf / (O::c(3.0f) * O::ld(p.b_tw));
         } else {
           Ln = O::ld(p.L_tr);
+          H dGe = poly<H>(p, 1, T);
+          if (cp_ldJ<float>(p.Delta_V_eps) != 0.0f) {                                               // work of the mean stress on the volume change of epsilon
+            dGe = dGe - O::ld(p.V_mol) * O::ld(p.Delta_V_eps) * (Sm[0] + Sm[1] + Sm[2]) * third;
+            dth = -((cp_ldJ<J>(p.h) / cp_ldJ<J>(p.V_mol) - J(2) * cp_ldJ<J>(p.rho)) * cp_ldJ<J>(p.V_mol) * cp_ldJ<J>(p.Delta_V_eps)
+                    / (J(9) * cp_ldJ<J>(p.b_tr)));
+          }
           tau_hat = O::c(3.0f) * O::ld(p.b_tr) * mu / Ln
-                  + (Gsf + (O::ld(p.h) / O::ld(p.V_mol) - O::c(2.0f) * O::ld(p.rho)) * poly<H>(p, 1, T)) / (O::c(3.0f) * O::ld(p.b_tr));
+                  + (Gsf + (O::ld(p.h) / O::ld(p.V_mol) - O::c(2.0f) * O::ld(p.rho)) * dGe) / (O::c(3.0f) * O::ld(p.b_tr));
         }
         for (int k = 0; k < 12; ++k) {
           fd[k] = O::c(0.0f);
@@ -594,6 +602,12 @@ struct cp_model_twintrip {
           J a1 = cn * (O::f(gd[s1]) < 0.0f ? -dgd[s1] : dgd[s1]) * J(O::f(r2));
           if (a2 != J(0)) rank1<J>(Km, a2, p.P9_tw + 9*k, p.Pv_sl + 6*s2, p.P9_sl + 9*s2, mode);
           if (a1 != J(0)) rank1<J>(Km, a1, p.P9_tw + 9*k, p.Pv_sl + 6*s1, p.P9_sl + 9*s1, mode);
+          J dfp = J(0);
+          if (dth != J(0) && O::f(dP) != 0.0f) {                                                    // barrier depends on the mean stress
+            dfp = -(J(O::f(gch * w_g * V * N0 * Pn * dP * tau / tau_hat)) * dth);
+            for (int a = 0; a < 3; ++a) { const int c = mode == 1 ? a : 4*a; for (int m = 0; m < 9; ++m) Km[m+9*c] += dfp * cp_ldJ<J>(p.P9_tw[9*k+m]); }
+          }
+          if (strain && kind == 1 && dfp != J(0)) for (int a = 0; a < 3; ++a) dS[9*(k/3) + (mode == 1 ? a : 4*a)] += dfp;
           if (strain && kind == 1) {                                                                // gamma_eps d fd_tr/d M
             radd<J>(dS + 9*(k/3), J(O::f(gch)) * dfd, p.Pv_tw + 6*k, p.P9_tw + 9*k, mode);
             radd<J>(dS + 9*(k/3), a2, p.Pv_sl + 6*s2, p.P9_sl + 9*s2, mode);
@@ -618,7 +632,7 @@ struct cp_model_twintrip {
         if (NTR > 0) Sp[q] = Sp[q] + O::ld(p.gamma_eps) * (fd_tr[3*q] + fd_tr[3*q+1] + fd_tr[3*q+2]);
         St = St + Sp[q];
       }
-      const H dG0 = poly<H>(p, 2, T), third = O::ld(p.two_thirds) * O::c(0.5f);
+      const H dG0 = poly<H>(p, 2, T);
       H ka = O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(dG0 / O::ld(p.G_s)));
       H sg = O::c(0.0f);
       if (GR) for (int i = 0; i < NS; ++i) sg = sg + O::ab(gd[i]);
