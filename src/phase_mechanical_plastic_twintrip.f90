@@ -17,7 +17,7 @@
 !> intersection kinetics) with a driving force factor 1/(1+exp(Delta_G_alpha(T)/G_s)); its volume
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I, with
 !> Delta_V_eps = 0 by default. With Delta_V_eps /= 0 the mean stress also does work on this volume change:
-!> Delta_G(T) - V_mol Delta_V_eps tr(sigma)/3 replaces Delta_G(T) in the barrier tau_hat of gamma->epsilon
+!> Delta_G(T) - V_mol Delta_V_eps tr(M)/3 (M: Mandel stress) replaces Delta_G(T) in the barrier tau_hat of gamma->epsilon
 !> (contraction: compression helps, tension hinders).
 !> Option chi_alpha (0..1): share of the epsilon shear on plane p itself that also forms alpha' there, i.e.
 !> inside a single set of epsilon bands; 0 (default): only at intersections, 1: no difference between planes.
@@ -30,7 +30,8 @@
 !> austenite (Yang et al. 2015, Kaoumi & Liu 2018), df_g,p/dt = k_growth w_g (w_E,p + w_A,p) sum|dot_gamma_sl|
 !> sum_v 1/(1+exp((Delta_G_alpha(T) - V_mol sigma:(n_v (x) d_v))/G_s)), v: the 6 variants of the plane. It needs
 !> straining of the austenite and a band to start from. f_g (4 states, placed last) is the alpha' formed in this
-!> way; it is part of w_A,p = f_a,p + f_g,p and, like epsilon, shortens the slip length in the austenite.
+!> way; it is part of w_A,p = f_a,p + f_g,p and, like epsilon, shortens the mean free paths in the austenite
+!> (slip, twin and epsilon nucleation).
 !> Option alpha_shape_strain (needs alpha_stress_driven): the shape strain d (x) n of the alpha' variants is part
 !> of the deformation. All 6 variants v of a plane form at their own rate (factor 1/(1+exp(x_v)) each, instead
 !> of the best variant only), and
@@ -301,6 +302,11 @@ module function plastic_twintrip_init() result(myPlasticity)
     end do
     prm%Ep%Q = Q_SN
     prm%Al%Q = Q_KS
+    if (pl%get_asBool('alpha_shape_strain',defaultVal=.false.) &
+        .and. .not. (prm%sum_N_tr > 0 .and. pl%get_asReal('k_alpha',defaultVal=0.0_pREAL) > 0.0_pREAL)) &
+      extmsg = trim(extmsg)//' alpha_shape_strain (needs N_tr and k_alpha > 0)'
+    if (prm%sum_N_tr == 0 .and. pl%get_asReal('k_growth',defaultVal=0.0_pREAL) > 0.0_pREAL) &
+      extmsg = trim(extmsg)//' k_growth (needs N_tr)'
     if (prm%sum_N_tw > 0) call regions_init(prm%Tw,'tw',N_sl,'cF',0.0_pREAL)
     if (prm%sum_N_tr > 0) then
       call regions_init(prm%Ep,'eps',pl%get_as1dInt('N_sl_eps',defaultVal=emptyIntArray),'hP', &
@@ -1266,7 +1272,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
         fd(kk) = 0.0_pREAL
         tau = math_tensordot(M_o,prm%P_tw(1:3,1:3,kk))
         if (.not. (tau > tol_math_check .and. (tau < tau_r .or. prm%open_gate))) cycle
-        if (prm%open_gate .and. tau_hat <= 0.0_pREAL) then                                          ! driving force exceeds the fault energy: no barrier
+        if (tau_hat <= 0.0_pREAL) then                                          ! driving force exceeds the fault energy: no barrier
           P = 1.0_pREAL
           dP_dtau = 0.0_pREAL
         else

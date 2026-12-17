@@ -574,7 +574,7 @@ struct cp_model_twintrip {
           if (!(O::f(tau) > 1.0e-8f && (O::f(tau - tau_r) < 0.0f || p.open_gate))) continue;
           H r  = kind == 0 ? O::ld(p.r_tw[k]) : O::ld(p.r_tr[k]);
           H P = O::c(0.0f), dP = O::c(0.0f);
-          if (p.open_gate && O::f(tau_hat) <= 0.0f) P = O::c(1.0f);                                 // no barrier
+          if (O::f(tau_hat) <= 0.0f) P = O::c(1.0f);                                 // no barrier
           else {
             H z = r * O::lg(tau_hat / tau);                                                         // (tau_hat/tau)^r = exp(z)
             if (O::f(z) < 80.0f) { H zr = O::ex(z); P = O::ex(-zr); dP = r * zr / tau * P; }
