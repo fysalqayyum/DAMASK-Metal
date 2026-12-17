@@ -365,11 +365,12 @@ struct cp_twintrip_param {
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
+  cp_pair Da[4*6*9];                                                                                // d (x) n (shape strain) of variant v on plane q at 9*(v+6*q)
   float   atol[CP_TT_NDMAX];
   int     rfam[3*CP_TT_RMAX];
   int     pair[24];                                                                                 // nucleation slip pair of each twin system (0-based)
   int     poly_n[3];
-  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, pad[3];
+  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, shape, pad[2];
 };
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
@@ -402,6 +403,12 @@ struct cp_model_twintrip {
   static void rank1(CP_THREAD J* K, J c, CP_CONSTANT cp_pair* L9, CP_CONSTANT cp_pair* Rv, CP_CONSTANT cp_pair* R9, int mode) {
     if (mode == 1) for (int k = 0; k < 6; ++k) { J ck = c * cp_ldJ<J>(Rv[k]); for (int m = 0; m < 9; ++m) K[m+9*k] += ck * cp_ldJ<J>(L9[m]); }
     else           for (int k = 0; k < 9; ++k) { J ck = c * cp_ldJ<J>(R9[k]); for (int m = 0; m < 9; ++m) K[m+9*k] += ck * cp_ldJ<J>(L9[m]); }
+  }
+  //> R += c (Rv: mode 1, R9: mode 2), R: derivative of a scalar with respect to the stress
+  template<typename J>
+  static void radd(CP_THREAD J* R, J c, CP_CONSTANT cp_pair* Rv, CP_CONSTANT cp_pair* R9, int mode) {
+    if (mode == 1) for (int k = 0; k < 6; ++k) R[k] += c * cp_ldJ<J>(Rv[k]);
+    else           for (int k = 0; k < 9; ++k) R[k] += c * cp_ldJ<J>(R9[k]);
   }
   template<typename H>
   static H poly(CP_CONSTANT param& p, int i, H T) {
@@ -449,7 +456,7 @@ struct cp_model_twintrip {
   template<typename H, int K, int NR, int NF, int OX>
   static void region_rates(CP_CONSTANT param& p, CP_THREAD const H* Sm, CP_THREAD const H* X, CP_THREAD const H* w,
                            CP_THREAD H* g, CP_THREAD float* nG, CP_THREAD H* Lp, CP_THREAD typename cp_ops<H>::J* Km, int mode,
-                           CP_THREAD H* La = nullptr) {
+                           CP_THREAD H* La = nullptr, CP_THREAD typename cp_ops<H>::J* dg = nullptr) {
     typedef cp_ops<H> O;
     typedef typename O::J J;
     for (int q = 0; q < 4; ++q) g[q] = O::c(0.0f);
@@ -469,13 +476,15 @@ struct cp_model_twintrip {
         for (int m = 0; m < 9; ++m) Lp[m] = Lp[m] + wg * O::ld(p.rP9[9*s+m]);
         if (La) for (int m = 0; m < 9; ++m) La[m] = La[m] + wg * O::ld(p.rP9[9*s+m]);
         if (mode > 0) rank1<J>(Km, J(O::f(wg)) * cp_ldJ<J>(p.rn[fi]) / J(O::f(tau)), p.rP9 + 9*s, p.rPv + 6*s, p.rP9 + 9*s, mode);
+        if (mode > 0 && dg) radd<J>(dg + 9*q, J(O::f(O::ab(gg))) * cp_ldJ<J>(p.rn[fi]) / J(O::f(tau)), p.rPv + 6*s, p.rP9 + 9*s, mode);
       }
     }
   }
 
   //> all rates (kinetics, kinetics_sl, nucleation): gd austenite slip (signed), fd_tw, fd_tr, gR region slip
   //> (sum |rate| per plane, kinds 0..2 at 4k+q), fd_a (8: epsilon route, growth); mode >= 0: also Lp and K (dLp/dS: mode 1 Voigt
-  //> columns 9x6, mode 2 9x9); nG: sum n |rate| per family and plane of each kind (at k*NG + NF*q + f)
+  //> columns 9x6, mode 2 9x9); nG: sum n |rate| per family and plane of each kind (at k*NG + NF*q + f);
+  //> La: part of slip in alpha' (if given, Lp is without the alpha' shape strain)
   template<typename H>
   static void rates(CP_CONSTANT param& p, CP_THREAD const H* S, CP_THREAD const H* X, CP_THREAD const H* D, H T,
                     CP_THREAD H* gd, CP_THREAD H* fd_tw, CP_THREAD H* fd_tr, CP_THREAD H* gR, CP_THREAD H* fd_a,
@@ -498,6 +507,10 @@ struct cp_model_twintrip {
     if (GR) for (int q = 0; q < 4; ++q) w_g = w_g - X[iFG+q];
     if (O::f(w_g) < 0.0f) w_g = O::c(0.0f);
     const H kT = O::ld(p.k_B) * T;
+    const bool strain = AL && p.shape && mode >= 0 && !La;                                          // alpha' shape strain in Lp
+    const int nc = mode == 1 ? 6 : 9;
+    J dS[36], dsg[9];                                                                               // d S_p/d M per plane, d sum|gd|/d M
+    if (strain && mode > 0) { for (int q = 0; q < 36; ++q) dS[q] = J(0); for (int q = 0; q < 9; ++q) dsg[q] = J(0); }
 
     // austenite slip (kinetics_sl): rate = rho b^2 u tau_eff/(tau_eff b + u B), u = v_0 exp(-Q/kT x^q)
     J dgd[NS];
@@ -525,6 +538,7 @@ struct cp_model_twintrip {
       if (mode < 0) continue;
       for (int m = 0; m < 9; ++m) Lp[m] = Lp[m] + w_g * gd[i] * O::ld(p.P9_sl[9*i+m]);
       if (mode > 0) rank1<J>(Km, J(O::f(w_g)) * dgd[i], p.P9_sl + 9*i, p.Pv_sl + 6*i, p.P9_sl + 9*i, mode);
+      if (strain && mode > 0) radd<J>(dsg, O::f(gd[i]) < 0.0f ? -dgd[i] : dgd[i], p.Pv_sl + 6*i, p.P9_sl + 9*i, mode);
     }
 
     // twinning and gamma->epsilon: nucleation on the twin systems (Wong et al. 2016, |gd| in N0)
@@ -580,49 +594,133 @@ struct cp_model_twintrip {
           J a1 = cn * (O::f(gd[s1]) < 0.0f ? -dgd[s1] : dgd[s1]) * J(O::f(r2));
           if (a2 != J(0)) rank1<J>(Km, a2, p.P9_tw + 9*k, p.Pv_sl + 6*s2, p.P9_sl + 9*s2, mode);
           if (a1 != J(0)) rank1<J>(Km, a1, p.P9_tw + 9*k, p.Pv_sl + 6*s1, p.P9_sl + 9*s1, mode);
+          if (strain && kind == 1) {                                                                // gamma_eps d fd_tr/d M
+            radd<J>(dS + 9*(k/3), J(O::f(gch)) * dfd, p.Pv_tw + 6*k, p.P9_tw + 9*k, mode);
+            radd<J>(dS + 9*(k/3), a2, p.Pv_sl + 6*s2, p.P9_sl + 9*s2, mode);
+            radd<J>(dS + 9*(k/3), a1, p.Pv_sl + 6*s1, p.P9_sl + 9*s1, mode);
+          }
         }
       }
     }
 
     // slip in the product regions
     region_rates<H,0,RT,FT,oT>(p, Sm, X, wT, gR,   nG ? nG        : nullptr, Lp, Km, mode);
-    region_rates<H,1,RE,FE,oE>(p, Sm, X, wE, gR+4, nG ? nG + NG   : nullptr, Lp, Km, mode);
+    J dgE[36];                                                                                      // d (sum |slip rate| in epsilon)/d M per plane
+    if (strain && mode > 0) for (int q = 0; q < 36; ++q) dgE[q] = J(0);
+    region_rates<H,1,RE,FE,oE>(p, Sm, X, wE, gR+4, nG ? nG + NG   : nullptr, Lp, Km, mode, nullptr, strain && mode > 0 ? dgE : nullptr);
     region_rates<H,2,RA,FA,oA>(p, Sa, X, wA, gR+8, nG ? nG + 2*NG : nullptr, Lp, Km, mode, La);
 
-    // alpha' at epsilon lamellae sheared on the other planes
-    if (AL && fd_a) {
-      H Sp[4], St = O::c(0.0f);
+    // alpha' at epsilon lamellae sheared on the other planes, and growing from the band into the austenite
+    if (AL && (fd_a || strain)) {
+      H Sp[4], St = O::c(0.0f), fa[8];
       for (int q = 0; q < 4; ++q) {
         Sp[q] = wE[q] * gR[4+q];
         if (NTR > 0) Sp[q] = Sp[q] + O::ld(p.gamma_eps) * (fd_tr[3*q] + fd_tr[3*q+1] + fd_tr[3*q+2]);
         St = St + Sp[q];
       }
-      const H dG0 = poly<H>(p, 2, T);
+      const H dG0 = poly<H>(p, 2, T), third = O::ld(p.two_thirds) * O::c(0.5f);
       H ka = O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(dG0 / O::ld(p.G_s)));
-      for (int q = 0; q < 4; ++q) {
-        if (p.alpha_stress) {                                                                       // best variant of the plane, stress in the austenite
-          H U = resolved<H>(p.Ua + 36*q, Sm);
-          for (int v = 1; v < 6; ++v) { H u = resolved<H>(p.Ua + 6*(v+6*q), Sm); if (O::f(u - U) > 0.0f) U = u; }
-          const H x = (dG0 - U) / O::ld(p.G_s);
-          ka = O::f(x) < 80.0f ? O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
-        }
-        fd_a[q] = ka * wE[q] * (St - (O::c(1.0f) - O::ld(p.chi_alpha)) * Sp[q]);
+      H sg = O::c(0.0f);
+      if (GR) for (int i = 0; i < NS; ++i) sg = sg + O::ab(gd[i]);
+      J dSt[9];
+      if (strain && mode > 0) for (int c = 0; c < nc; ++c) {
+        for (int q = 0; q < 4; ++q) dS[9*q+c] = J(O::f(wE[q])) * dgE[9*q+c] + dS[9*q+c];
+        dSt[c] = dS[c] + dS[9+c] + dS[18+c] + dS[27+c];
       }
-      for (int q = 0; q < 4; ++q) fd_a[4+q] = O::c(0.0f);
-      if (GR) {                                                                                     // growth from the band into the austenite, all 6 variants
-        H sg = O::c(0.0f);
-        for (int i = 0; i < NS; ++i) sg = sg + O::ab(gd[i]);
-        for (int q = 0; q < 4; ++q) {
-          H Fs = O::c(0.0f);
+      for (int q = 0; q < 4; ++q) {
+        fa[4+q] = O::c(0.0f);
+        if (p.shape) {                                                                              // all 6 variants, work on the strain not yet supplied by epsilon
+          H E[9], Ev[6], Fv[6], Fs = O::c(0.0f);
+          for (int m = 0; m < 9; ++m) E[m] = O::c(0.0f);
+          const H fs = NTR > 0 ? X[iFR+3*q] + X[iFR+3*q+1] + X[iFR+3*q+2] : O::c(0.0f);
+          if (O::f(fs) > 1.0e-12f) {                                                                // F_MIN
+            for (int k = 3*q; k < 3*q+3; ++k) for (int m = 0; m < 9; ++m) E[m] = E[m] + X[iFR+k] * O::ld(p.P9_tw[9*k+m]);
+            for (int m = 0; m < 9; ++m) E[m] = O::ld(p.gamma_eps) * E[m] / fs;
+            for (int a = 0; a < 3; ++a) E[CP_IDX(a,a)] = E[CP_IDX(a,a)] + O::ld(p.Delta_V_eps) * third;
+          }
+          for (int k = 0; k < 6; ++k) {
+            const int a = cp_voigt_i(k), c = cp_voigt_j(k);
+            Ev[k] = O::ld(p.V_mol) * (k < 3 ? E[CP_IDX(a,a)] : E[CP_IDX(a,c)] + E[CP_IDX(c,a)]);
+          }
+          H wE_ = O::c(0.0f);
+          for (int k = 0; k < 6; ++k) wE_ = wE_ + Sm[k] * Ev[k];
+          for (int v = 0; v < 6; ++v) {
+            const H x = (dG0 - (resolved<H>(p.Ua + 6*(v+6*q), Sm) - wE_)) / O::ld(p.G_s);
+            Fv[v] = O::f(x) < 80.0f ? O::c(1.0f) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
+            Fs = Fs + Fv[v];
+          }
+          const H amp = O::ld(p.k_alpha) * wE[q] * (St - (O::c(1.0f) - O::ld(p.chi_alpha)) * Sp[q]);
+          fa[q] = amp * Fs;
+          if (strain) {
+            J dA[9];
+            if (mode > 0) for (int c = 0; c < nc; ++c)
+              dA[c] = cp_ldJ<J>(p.k_alpha) * J(O::f(wE[q])) * (dSt[c] - (J(1) - cp_ldJ<J>(p.chi_alpha)) * dS[9*q+c]);
+            shape_strain<H>(p, q, amp, Fv, E, Ev, dA, Lp, Km, mode);
+          }
+        } else {
+          if (p.alpha_stress) {                                                                     // best variant of the plane, stress in the austenite
+            H U = resolved<H>(p.Ua + 36*q, Sm);
+            for (int v = 1; v < 6; ++v) { H u = resolved<H>(p.Ua + 6*(v+6*q), Sm); if (O::f(u - U) > 0.0f) U = u; }
+            const H x = (dG0 - U) / O::ld(p.G_s);
+            ka = O::f(x) < 80.0f ? O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
+          }
+          fa[q] = ka * wE[q] * (St - (O::c(1.0f) - O::ld(p.chi_alpha)) * Sp[q]);
+        }
+        if (GR) {                                                                                   // growth, all 6 variants
+          H E[9], Ev[6], Fv[6], Fs = O::c(0.0f);
+          for (int m = 0; m < 9; ++m) E[m] = O::c(0.0f);
+          for (int k = 0; k < 6; ++k) Ev[k] = O::c(0.0f);
           for (int v = 0; v < 6; ++v) {
             const H x = (dG0 - resolved<H>(p.Ua + 6*(v+6*q), Sm)) / O::ld(p.G_s);
-            if (O::f(x) < 80.0f) Fs = Fs + O::c(1.0f) / (O::c(1.0f) + O::ex(x));
+            Fv[v] = O::f(x) < 80.0f ? O::c(1.0f) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
+            Fs = Fs + Fv[v];
           }
-          fd_a[4+q] = O::ld(p.k_growth) * w_g * (wE[q] + wA[q]) * sg * Fs;
+          const H amp = O::ld(p.k_growth) * w_g * (wE[q] + wA[q]) * sg;
+          fa[4+q] = amp * Fs;
+          if (strain) {
+            J dA[9];
+            if (mode > 0) for (int c = 0; c < nc; ++c)
+              dA[c] = cp_ldJ<J>(p.k_growth) * J(O::f(w_g * (wE[q] + wA[q]))) * dsg[c];
+            shape_strain<H>(p, q, amp, Fv, E, Ev, dA, Lp, Km, mode);
+          }
         }
       }
+      if (fd_a) for (int q = 0; q < 8; ++q) fd_a[q] = fa[q];
     }
     if (AL && mode > 0) for (int q = 0; q < 9*(mode == 1 ? 6 : 9); ++q) Km[q] *= J(O::f(j2));       // dLp/dS = j^2 dLp/dMp
+  }
+
+  //> Lp += amp sum_v Fv dev(d_v (x) n_v - E) for the variants of plane q, with the tangent
+  //> (sum_v Fv D_v) (x) dA + amp Fv (1 - Fv)/G_s D_v (x) W_v, W_v = V_mol n_v (x) d_v - V_mol E (Ev: its Voigt contraction)
+  template<typename H>
+  static void shape_strain(CP_CONSTANT param& p, int q, H amp, CP_THREAD const H* Fv, CP_THREAD const H* E, CP_THREAD const H* Ev,
+                           CP_THREAD const typename cp_ops<H>::J* dA, CP_THREAD H* Lp, CP_THREAD typename cp_ops<H>::J* Km, int mode) {
+    typedef cp_ops<H> O;
+    typedef typename O::J J;
+    const int nc = mode == 1 ? 6 : 9;
+    const H third = O::ld(p.two_thirds) * O::c(0.5f);
+    J DF[9];
+    for (int m = 0; m < 9; ++m) DF[m] = J(0);
+    for (int v = 0; v < 6; ++v) {
+      if (O::f(Fv[v]) == 0.0f) continue;
+      CP_CONSTANT cp_pair* Da = p.Da + 9*(v+6*q);
+      H Dv[9];
+      for (int m = 0; m < 9; ++m) Dv[m] = O::ld(Da[m]) - E[m];
+      const H tr = (Dv[0] + Dv[4] + Dv[8]) * third;
+      Dv[0] = Dv[0] - tr; Dv[4] = Dv[4] - tr; Dv[8] = Dv[8] - tr;
+      const H aF = amp * Fv[v];
+      for (int m = 0; m < 9; ++m) Lp[m] = Lp[m] + aF * Dv[m];
+      if (mode <= 0) continue;
+      const J cw = J(O::f(aF * (O::c(1.0f) - Fv[v]))) / cp_ldJ<J>(p.G_s), Fj = J(O::f(Fv[v]));
+      for (int m = 0; m < 9; ++m) DF[m] += Fj * J(O::f(Dv[m]));
+      for (int c = 0; c < nc; ++c) {
+        J w;                                                                                        // W_v, column c
+        if (mode == 1) w = cp_ldJ<J>(p.Ua[6*(v+6*q)+c]) - J(O::f(Ev[c]));
+        else { const int a = c % 3, b = c / 3; w = cp_ldJ<J>(p.V_mol) * (cp_ldJ<J>(Da[CP_IDX(b,a)]) - J(O::f(E[c]))); }
+        for (int m = 0; m < 9; ++m) Km[m+9*c] += cw * J(O::f(Dv[m])) * w;
+      }
+    }
+    if (mode > 0) for (int c = 0; c < nc; ++c) for (int m = 0; m < 9; ++m) Km[m+9*c] += DF[m] * dA[c];
   }
 
   template<typename H>
@@ -1088,6 +1186,9 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->Delta_V_eps = cp_to_pair(*b++);
   q->chi_alpha = cp_to_pair(*b++);
   q->k_growth = cp_to_pair(*b++);
+  q->shape = int(*b++);
+  for (int k = 0; k < 216; ++k) q->Da[k] = cp_to_pair(b[k]);
+  b += 216;
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

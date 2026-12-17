@@ -29,6 +29,16 @@
 !> sum_v 1/(1+exp((Delta_G_alpha(T) - V_mol sigma:(n_v (x) d_v))/G_s)), v: the 6 variants of the plane. It needs
 !> straining of the austenite and a band to start from. f_g (4 states, placed last) is the alpha' formed in this
 !> way; it is part of w_A,p = f_a,p + f_g,p and, like epsilon, shortens the slip length in the austenite.
+!> Option alpha_shape_strain (needs alpha_stress_driven): the shape strain d (x) n of the alpha' variants is part
+!> of the deformation. All 6 variants v of a plane form at their own rate (factor 1/(1+exp(x_v)) each, instead
+!> of the best variant only), and
+!>   Lp += sum_p sum_v [fd_a,pv dev(d_v (x) n_v - E_p) + fd_g,pv dev(d_v (x) n_v)],
+!> with E_p = gamma_eps sum_k f_tr,k P_tw,k/sum_k f_tr,k + Delta_V_eps/3 I the strain that the epsilon on plane p
+!> has supplied already. The same tensors do the work in the driving force of the epsilon route,
+!> x_v = (Delta_G_alpha(T) - V_mol sigma:(n_v (x) d_v - E_p))/G_s. The volume change stays in Fi (Delta_V_alpha;
+!> it should agree with n.d of the given shape strain). E_p follows the present mix of epsilon systems on the
+!> plane, so the strain taken back on conversion depends on the state, not on the path, unless one system
+!> dominates. The back stress state does not see the shape strain.
 !> Option C_backstress (C > 0): alpha' and all other regions carry different stresses,
 !> sigma_i = sigma + C (e - e_i), e: mean plastic strain; the average stress is unchanged (phase_stresses).
 !> Elasticity: Reuss (default, consistent with iso-stress) or Voigt average of the region stiffnesses.
@@ -72,9 +82,11 @@ submodule(phase:plastic) twintrip
                extendedDislocations = .false., omitDipoles = .false., &
                alpha_stress = .false., &                                                            !< work of the stress on the alpha' shape strain in the driving force
                growth = .false., &                                                                  !< alpha' grows from the band into the austenite
+               shape = .false., &                                                                   !< shape strain of alpha' in Lp
                open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
     real(pREAL), dimension(3,3,6,4) :: U_a = 0.0_pREAL                                              !< V_mol n (x) d of the alpha' variants (6 per {111} plane), parent frame
+    real(pREAL), dimension(3,3,6,4) :: D_a = 0.0_pREAL                                              !< d (x) n of the alpha' variants (shape strain), parent frame
     integer :: sum_N_sl, sum_N_tw, sum_N_tr, o_fa = 0, o_Z = 0, o_fg = 0
     integer, allocatable, dimension(:,:) :: pair                                                    !< slip systems of the nucleation pair of each twin/trans system
     character(len=:), allocatable :: isotropic_bound
@@ -310,6 +322,13 @@ module function plastic_twintrip_init() result(myPlasticity)
             extmsg = trim(extmsg)//' d_alpha'
           call variants_init(prm%U_a,prm%V_mol,prm%n0_sl,pl%get_as1dReal('n_alpha',requiredSize=3), &
                              pl%get_as1dReal('d_alpha',requiredSize=3),pl%get_as1dReal('p_alpha',requiredSize=3))
+        end if
+        prm%shape = pl%get_asBool('alpha_shape_strain',defaultVal=.false.)
+        if (prm%shape .and. .not. prm%alpha_stress) extmsg = trim(extmsg)//' alpha_shape_strain (needs alpha_stress_driven)'
+        if (prm%shape) then
+          do p = 1, 4; do i = 1, 6
+            prm%D_a(1:3,1:3,i,p) = transpose(prm%U_a(1:3,1:3,i,p))/prm%V_mol
+          end do; end do
         end if
         call regions_init(prm%Al,'alpha',pl%get_as1dInt('N_sl_alpha',defaultVal=emptyIntArray),'cI',0.0_pREAL)
         C = crystal_assembleStiffness(pl%get_asReal('C_11_alpha'),pl%get_asReal('C_12_alpha'), &
@@ -1045,7 +1064,7 @@ end function logistic
 !> @brief Slip, twinning and transformation rates and (optionally) Lp and dLp/dMp.
 !> @details gd: austenite slip rates (signed), fd_tw, fd_tr: df/dt, gT/gE/gA: sum of |slip rates| in
 !> the twin/epsilon/alpha' region of each plane, fd_a: alpha' rates, nT/nE/nA: sum n |gd| per family,
-!> Lp_a: contribution of slip in alpha' to Lp, fd_g: rates of alpha' growing into the austenite. The back stress depends on the state only: dM_o/dMp = dM_a/dMp = I.
+!> Lp_a: contribution of slip in alpha' to Lp (if present, Lp is without the alpha' shape strain), fd_g: rates of alpha' growing into the austenite. The back stress depends on the state only: dM_o/dMp = dM_a/dMp = I.
 !--------------------------------------------------------------------------------------------------
 subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,Lp_a,fd_g)
 
@@ -1066,9 +1085,14 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
   real(pREAL), dimension(3,3) :: M_o, M_a
   real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd
   real(pREAL), dimension(4) :: wT, wE, wA, S_p
-  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG
+  real(pREAL) :: w_g, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG, amp
+  real(pREAL), dimension(6) :: F_v
+  real(pREAL), dimension(3,3) :: E, dA, dsgd
+  real(pREAL), dimension(3,3,6) :: W
+  real(pREAL), dimension(3,3,4) :: dS_p, dgE
+  real(pREAL), dimension(3,3,12) :: dfd_tr
   integer :: k, l, m, n, i, p
-  logical :: flow, deriv
+  logical :: flow, deriv, strain, dstrain
 
 
   flow  = present(Lp)
@@ -1076,6 +1100,8 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
   if (flow)  Lp = 0.0_pREAL
   if (deriv) dLp_dMp = 0.0_pREAL
   if (present(Lp_a)) Lp_a = 0.0_pREAL
+  strain  = param(ph)%shape .and. flow .and. .not. present(Lp_a)                                    ! alpha' shape strain in Lp
+  dstrain = strain .and. deriv
   call phase_stresses(Mp,ph,en,M_o,M_a)
 
   associate(prm => param(ph), stt => state(ph), dst => dependentState(ph))
@@ -1110,52 +1136,118 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
     if (prm%sum_N_tr > 0) then
       tau_hat = 3.0_pREAL*prm%b_tr(1)*mu/prm%L_tr &
               + (Gamma_sf + (prm%h/prm%V_mol - 2.0_pREAL*prm%rho)*prm%Delta_G%at(T))/(3.0_pREAL*prm%b_tr(1))
-      call nucleation(fd_tr,prm%s,prm%L_tr,prm%t_tr,dst%Lambda_tr(:,en),spread(GAMMA_EPS,1,12))
+      if (dstrain) then
+        dfd_tr = 0.0_pREAL
+        call nucleation(fd_tr,prm%s,prm%L_tr,prm%t_tr,dst%Lambda_tr(:,en),spread(GAMMA_EPS,1,12),dfd_tr)
+      else
+        call nucleation(fd_tr,prm%s,prm%L_tr,prm%t_tr,dst%Lambda_tr(:,en),spread(GAMMA_EPS,1,12))
+      end if
     end if
 
     ! slip in the product regions
     call regions_kinetics(prm%Tw,M_o,wT,gT,nT)
-    call regions_kinetics(prm%Ep,M_o,wE,gE,nE)
+    if (dstrain) then
+      dgE = 0.0_pREAL
+      call regions_kinetics(prm%Ep,M_o,wE,gE,nE,dg_dM=dgE)
+    else
+      call regions_kinetics(prm%Ep,M_o,wE,gE,nE)
+    end if
     call regions_kinetics(prm%Al,M_a,wA,gA,nA,Lp_a)
 
-    ! alpha' at epsilon lamellae sheared on the other planes
-    if (present(fd_a)) then
-      fd_a = 0.0_pREAL
-      if (prm%alpha) then
+    ! alpha' at epsilon lamellae sheared on the other planes, and growing from the band into the austenite
+    if (present(fd_a)) fd_a = 0.0_pREAL
+    if (present(fd_g)) fd_g = 0.0_pREAL
+    if (prm%alpha .and. (present(fd_a) .or. present(fd_g) .or. strain)) then
+      do p = 1, 4
+        S_p(p) = wE(p)*gE(p) + GAMMA_EPS*sum(fd_tr(3*p-2:3*p))
+      end do
+      dA = 0.0_pREAL
+      if (dstrain) then
         do p = 1, 4
-          S_p(p) = wE(p)*gE(p) + GAMMA_EPS*sum(fd_tr(3*p-2:3*p))
+          dS_p(1:3,1:3,p) = wE(p)*dgE(1:3,1:3,p) + GAMMA_EPS*sum(dfd_tr(1:3,1:3,3*p-2:3*p),3)
         end do
-        do p = 1, 4
+        dsgd = 0.0_pREAL
+        do i = 1, prm%sum_N_sl
+          dsgd = dsgd + sign(1.0_pREAL,gd(i))*dgd(i)*prm%P_sl(1:3,1:3,i)
+        end do
+      end if
+      do p = 1, 4
+        if (prm%shape) then                                                                         ! all 6 variants, work on the strain not yet supplied by epsilon
+          E = 0.0_pREAL
+          if (sum(stt%f_tr(3*p-2:3*p,en)) > F_MIN) then
+            do i = 3*p-2, 3*p
+              E = E + stt%f_tr(i,en)*prm%P_tw(1:3,1:3,i)
+            end do
+            E = GAMMA_EPS*E/sum(stt%f_tr(3*p-2:3*p,en)) + prm%Delta_V_eps/3.0_pREAL*math_I3
+          end if
+          dG = prm%Delta_G_alpha%at(T)
+          amp = prm%k_alpha*wE(p)*(sum(S_p) - (1.0_pREAL - prm%chi_alpha)*S_p(p))
+          do i = 1, 6
+            W(1:3,1:3,i) = prm%U_a(1:3,1:3,i,p) - prm%V_mol*E
+            F_v(i) = logistic((dG - math_tensordot(M_o,W(1:3,1:3,i)))/prm%G_s)
+          end do
+          if (present(fd_a)) fd_a(p) = amp*sum(F_v)
+          if (dstrain) dA = prm%k_alpha*wE(p)*(sum(dS_p,3) - (1.0_pREAL - prm%chi_alpha)*dS_p(1:3,1:3,p))
+          if (strain) call shape_strain(p,amp,F_v,E,W,dA)
+        elseif (present(fd_a)) then
           dG = prm%Delta_G_alpha%at(T)
           if (prm%alpha_stress) &                                                                   ! best variant of the plane, stress in the austenite
             dG = dG - maxval([(math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)),i=1,6)])
           fd_a(p) = prm%k_alpha/(1.0_pREAL + exp(dG/prm%G_s)) &
                   * wE(p)*(sum(S_p) - (1.0_pREAL - prm%chi_alpha)*S_p(p))
-        end do
-      end if
-    end if
-
-    ! alpha' growing from the band on plane p into the austenite, all 6 variants
-    if (present(fd_g)) then
-      fd_g = 0.0_pREAL
-      if (prm%growth) then
-        dG = prm%Delta_G_alpha%at(T)
-        do p = 1, 4
-          fd_g(p) = prm%k_growth*w_g*(wE(p) + wA(p))*sum(abs(gd)) &
-                  * sum([(logistic((dG - math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)))/prm%G_s),i=1,6)])
-        end do
-      end if
+        end if
+        if (prm%growth) then                                                                        ! all 6 variants
+          dG = prm%Delta_G_alpha%at(T)
+          amp = prm%k_growth*w_g*(wE(p) + wA(p))*sum(abs(gd))
+          do i = 1, 6
+            F_v(i) = logistic((dG - math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)))/prm%G_s)
+          end do
+          if (present(fd_g)) fd_g(p) = amp*sum(F_v)
+          if (dstrain) dA = prm%k_growth*w_g*(wE(p) + wA(p))*dsgd
+          if (strain) call shape_strain(p,amp,F_v,reshape(spread(0.0_pREAL,1,9),[3,3]),prm%U_a(1:3,1:3,1:6,p),dA)
+        end if
+      end do
     end if
 
   end associate
 
   contains
 
+  !> adds amp sum_v F_v dev(d_v (x) n_v - E0) of the variants of plane pp to Lp, and its tangent
+  !> (D_v F_v) (x) d amp/dMp + amp F_v (1 - F_v)/G_s D_v (x) W_v, W_v: tensor that does the work in F_v
+  subroutine shape_strain(pp,amp_,F_,E0,W_,dA_)
+    integer,                       intent(in) :: pp
+    real(pREAL),                   intent(in) :: amp_
+    real(pREAL), dimension(6),     intent(in) :: F_
+    real(pREAL), dimension(3,3),   intent(in) :: E0, dA_
+    real(pREAL), dimension(3,3,6), intent(in) :: W_
+    real(pREAL), dimension(3,3) :: D, DF
+    real(pREAL) :: c
+    integer :: v
+    DF = 0.0_pREAL
+    do v = 1, 6
+      D = param(ph)%D_a(1:3,1:3,v,pp) - E0
+      D = D - math_I3*math_trace33(D)/3.0_pREAL
+      Lp = Lp + amp_*F_(v)*D
+      if (.not. deriv) cycle
+      DF = DF + F_(v)*D
+      c = amp_*F_(v)*(1.0_pREAL - F_(v))/param(ph)%G_s
+      forall (k=1:3,l=1:3,m=1:3,n=1:3) &
+        dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + c*D(k,l)*W_(m,n,v)
+    end do
+    if (deriv) then
+      forall (k=1:3,l=1:3,m=1:3,n=1:3) &
+        dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + DF(k,l)*dA_(m,n)
+    end if
+  end subroutine shape_strain
+
   !> volume fraction rates of twins or epsilon (Wong et al. 2016) with |dot_gamma_sl| in the nucleation
-  !> rate; adds gamma_char fd P_tw to Lp and its tangent, including the nucleation-rate dependence
-  subroutine nucleation(fd,r,L_n,t_n,Lambda,gamma_char)
+  !> rate; adds gamma_char fd P_tw to Lp and its tangent, including the nucleation-rate dependence;
+  !> dfd_dM: d fd/d Mp (entries of inactive systems are left as they are)
+  subroutine nucleation(fd,r,L_n,t_n,Lambda,gamma_char,dfd_dM)
     real(pREAL), dimension(12), intent(out) :: fd
     real(pREAL), dimension(12), intent(in)  :: r, t_n, Lambda, gamma_char
+    real(pREAL), dimension(3,3,12), intent(inout), optional :: dfd_dM
     real(pREAL),                intent(in)  :: L_n
     real(pREAL) :: tau, P, dP_dtau, P_ncs, dP_ncs_dtau, N0, V, c, dfd_dtau
     real(pREAL), dimension(3,3) :: dN0_dMp
@@ -1194,18 +1286,20 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
         forall (k=1:3,l=1:3,m=1:3,n=1:3) &
           dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + gamma_char(kk)*prm%P_tw(k,l,kk) &
                                                * (dfd_dtau*prm%P_tw(m,n,kk) + c*dN0_dMp(m,n))
+        if (present(dfd_dM)) dfd_dM(1:3,1:3,kk) = dfd_dtau*prm%P_tw(1:3,1:3,kk) + c*dN0_dMp
       end do
     end associate
   end subroutine nucleation
 
   !> power-law slip in the product regions of one kind
-  subroutine regions_kinetics(R,M_R,w,g,nG,Lp_R)
+  subroutine regions_kinetics(R,M_R,w,g,nG,Lp_R,dg_dM)
     type(tRegions),              intent(in) :: R
     real(pREAL), dimension(3,3), intent(in) :: M_R                                                  !< Mandel stress in these regions
     real(pREAL), dimension(4),   intent(in) :: w
     real(pREAL), dimension(4),   intent(out) :: g
     real(pREAL), dimension(:,:), intent(out), optional :: nG
     real(pREAL), dimension(3,3), intent(inout), optional :: Lp_R                                    !< sum of their contributions to Lp
+    real(pREAL), dimension(3,3,4), intent(inout), optional :: dg_dM                                 !< d g/d Mp per plane
     real(pREAL) :: tau, xi, gg, dg
     integer :: pp, j, f
     g = 0.0_pREAL
@@ -1227,6 +1321,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
         dg = w(pp)*gg*R%n(f)/tau
         forall (k=1:3,l=1:3,m=1:3,n=1:3) &
           dLp_dMp(k,l,m,n) = dLp_dMp(k,l,m,n) + dg*R%P(k,l,j,pp)*R%P(m,n,j,pp)
+        if (present(dg_dM)) dg_dM(1:3,1:3,pp) = dg_dM(1:3,1:3,pp) + abs(gg)*R%n(f)/tau*R%P(1:3,1:3,j,pp)
       end do
     end do
   end subroutine regions_kinetics
@@ -1294,7 +1389,7 @@ end subroutine kinetics_sl
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
-!> chi_alpha, k_growth] (see cp_twintrip_pack).
+!> chi_alpha, k_growth, alpha_shape_strain, D_a] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1373,7 +1468,8 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
             merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
-            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha, prm%k_growth]
+            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha, prm%k_growth, &
+            merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216])]
 
     block
       integer :: l

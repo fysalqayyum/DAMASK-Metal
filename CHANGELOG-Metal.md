@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: six options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: seven options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -38,6 +38,10 @@ Versions are named `<DAMASK version>-metal.<n>`.
     into the austenite, at a rate proportional to the austenite slip rate, the band fraction, the austenite
     left and the stress-dependent driving force factor summed over the 6 variants of the plane; 4 more
     states, output `f_growth` (the part of `f_alpha` formed in this way);
+  - `alpha_shape_strain: true` (needs `alpha_stress_driven`): the deviatoric part of the shape strain of the
+    alpha' variants enters Lp, for the epsilon route less the shear that the epsilon has supplied already, with
+    the consistent tangent; all 6 variants of a plane then form at their own rate, so `k_alpha` has to be refitted;
+    the volume part stays in the eigenstrain (`Delta_V_alpha`, which should agree with n.d of the shape strain);
   - `Delta_V_eps`: volume change of epsilon in the eigenstrain. Without alpha' such a phase runs on the CPU.
 
 ## 3.1.0-metal.1: first public version
