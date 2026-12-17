@@ -362,7 +362,7 @@ struct cp_twintrip_param {
   cp_pair rg0[3*CP_TT_FMAX], rn[3*CP_TT_FMAX], rxi_inf[3*CP_TT_FMAX], rh0[3*CP_TT_FMAX], ra[3*CP_TT_FMAX];
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
-          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha;
+          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   float   atol[CP_TT_NDMAX];
@@ -374,15 +374,16 @@ struct cp_twintrip_param {
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
 //> kind], D = [C66, Lambda_sl, Lambda_tw, Lambda_tr, tau_pass, (j^2 of Fi = j I if alpha')]. Mp = j^2 S.
-//> NTW, NTR: 0 or 12; AL: alpha' (2: with back stress, state Z at the end); RT/FT, RE/FE, RA/FA: slip systems/families per plane in twin, epsilon,
+//> NTW, NTR: 0 or 12; AL: alpha' (1), with back stress (2, state Z after the regions), with growth into the austenite
+//> (3 = 1 + growth, 4 = 2 + growth; state f_g at the end); RT/FT, RE/FE, RA/FA: slip systems/families per plane in twin, epsilon,
 //> alpha' regions (0: elastic).
 template<int NTW, int NTR, int AL, int RT, int FT, int RE, int FE, int RA, int FA>
 struct cp_model_twintrip {
   enum { NS = 12,
-         iRM = 0, iRD = NS, iGS = 2*NS, iFT = 3*NS, iFR = 3*NS+NTW, iFA = 3*NS+NTW+NTR, A1 = (AL > 0 ? 1 : 0), BS = (AL == 2 ? 1 : 0),
+         iRM = 0, iRD = NS, iGS = 2*NS, iFT = 3*NS, iFR = 3*NS+NTW, iFA = 3*NS+NTW+NTR, A1 = (AL > 0 ? 1 : 0), BS = (AL == 2 || AL == 4 ? 1 : 0), GR = (AL >= 3 ? 1 : 0),
          oT = iFA + 4*A1, oE = oT + (RT > 0 ? 4*FT+4 : 0), oA = oE + (RE > 0 ? 4*FE+4 : 0),
-         oZ = oA + (RA > 0 ? 4*FA+4 : 0),
-         N = NS, ND = oZ + 6*BS, NY = 0, NDEP = 60+NTW+NTR+A1, NBX = 0, NBY = 0, NBD = 0,
+         oZ = oA + (RA > 0 ? 4*FA+4 : 0), iFG = oZ + 6*BS,
+         N = NS, ND = iFG + 4*GR, NY = 0, NDEP = 60+NTW+NTR+A1, NBX = 0, NBY = 0, NBD = 0,
          dLS = 36, dLT = 48, dLR = 48+NTW, dTP = 48+NTW+NTR, dJ2 = 60+NTW+NTR,
          FLOW = 1, STATE_C = 1, FLAT = 1, DC = 0, DT_STATE = 1, PRECOND = 1, FI_STATE = A1, ACCEL = 1,
          NG = 4*(FT > FE ? (FT > FA ? FT : FA) : (FE > FA ? FE : FA)) };
@@ -421,16 +422,18 @@ struct cp_model_twintrip {
       if (AL)      { a = X[iFA+q]; if (O::f(a) < 0.0f) a = O::c(0.0f); }
       e = e - a;
       if (O::f(e) < 0.0f) e = O::c(0.0f);
+      if (GR && O::f(X[iFG+q]) > 0.0f) a = a + X[iFG+q];                                            // alpha' grown into the austenite
       wT[q] = t; wE[q] = e; wA[q] = a;
     }
   }
 
-  //> sum(f_a) (clamped per plane) and stress in alpha' (Sa) and in all other regions (So) (phase_stresses)
+  //> sum(f_a) + sum(f_g) (clamped per plane) and stress in alpha' (Sa) and in all other regions (So) (phase_stresses)
   template<typename H>
   static H f_alpha(CP_THREAD const H* X) {
     typedef cp_ops<H> O;
     H f = O::c(0.0f);
     if (AL) for (int q = 0; q < 4; ++q) if (O::f(X[iFA+q]) > 0.0f) f = f + X[iFA+q];
+    if (GR) for (int q = 0; q < 4; ++q) if (O::f(X[iFG+q]) > 0.0f) f = f + X[iFG+q];
     return f;
   }
   template<typename H>
@@ -471,7 +474,7 @@ struct cp_model_twintrip {
   }
 
   //> all rates (kinetics, kinetics_sl, nucleation): gd austenite slip (signed), fd_tw, fd_tr, gR region slip
-  //> (sum |rate| per plane, kinds 0..2 at 4k+q), fd_a; mode >= 0: also Lp and K (dLp/dS: mode 1 Voigt
+  //> (sum |rate| per plane, kinds 0..2 at 4k+q), fd_a (8: epsilon route, growth); mode >= 0: also Lp and K (dLp/dS: mode 1 Voigt
   //> columns 9x6, mode 2 9x9); nG: sum n |rate| per family and plane of each kind (at k*NG + NF*q + f)
   template<typename H>
   static void rates(CP_CONSTANT param& p, CP_THREAD const H* S, CP_THREAD const H* X, CP_THREAD const H* D, H T,
@@ -492,6 +495,7 @@ struct cp_model_twintrip {
     H w_g = O::c(1.0f);
     for (int k = 0; k < NTW; ++k) w_g = w_g - X[iFT+k];
     for (int k = 0; k < NTR; ++k) w_g = w_g - X[iFR+k];
+    if (GR) for (int q = 0; q < 4; ++q) w_g = w_g - X[iFG+q];
     if (O::f(w_g) < 0.0f) w_g = O::c(0.0f);
     const H kT = O::ld(p.k_B) * T;
 
@@ -604,6 +608,19 @@ struct cp_model_twintrip {
         }
         fd_a[q] = ka * wE[q] * (St - (O::c(1.0f) - O::ld(p.chi_alpha)) * Sp[q]);
       }
+      for (int q = 0; q < 4; ++q) fd_a[4+q] = O::c(0.0f);
+      if (GR) {                                                                                     // growth from the band into the austenite, all 6 variants
+        H sg = O::c(0.0f);
+        for (int i = 0; i < NS; ++i) sg = sg + O::ab(gd[i]);
+        for (int q = 0; q < 4; ++q) {
+          H Fs = O::c(0.0f);
+          for (int v = 0; v < 6; ++v) {
+            const H x = (dG0 - resolved<H>(p.Ua + 6*(v+6*q), Sm)) / O::ld(p.G_s);
+            if (O::f(x) < 80.0f) Fs = Fs + O::c(1.0f) / (O::c(1.0f) + O::ex(x));
+          }
+          fd_a[4+q] = O::ld(p.k_growth) * w_g * (wE[q] + wA[q]) * sg * Fs;
+        }
+      }
     }
     if (AL && mode > 0) for (int q = 0; q < 9*(mode == 1 ? 6 : 9); ++q) Km[q] *= J(O::f(j2));       // dLp/dS = j^2 dLp/dMp
   }
@@ -620,7 +637,7 @@ struct cp_model_twintrip {
   static void dot_state_dt(CP_CONSTANT param& p, CP_THREAD const H* S, CP_THREAD const H* X, CP_THREAD const H*,
                            CP_THREAD const H* D, H T, H, CP_THREAD H* dX, CP_THREAD float* Jd) {
     typedef cp_ops<H> O;
-    H gd[NS], ft[NTW > 0 ? NTW : 1], fr[NTR > 0 ? NTR : 1], gR[12], fa[4];
+    H gd[NS], ft[NTW > 0 ? NTW : 1], fr[NTR > 0 ? NTR : 1], gR[12], fa[8];
     float nG[3*NG > 0 ? 3*NG : 1];
     H Lt[BS ? 9 : 1], La[BS ? 9 : 1];
     if (BS) rates<H>(p, S, X, D, T, gd, ft, fr, gR, fa, Lt, nullptr, 0, Jd ? nG : nullptr, La);
@@ -659,6 +676,7 @@ struct cp_model_twintrip {
     for (int k = 0; k < NTW; ++k) dX[iFT+k] = ft[k];
     for (int k = 0; k < NTR; ++k) dX[iFR+k] = fr[k];
     if (AL) for (int q = 0; q < 4; ++q) dX[iFA+q] = fa[q];
+    if (GR) for (int q = 0; q < 4; ++q) dX[iFG+q] = fa[4+q];
     if (Jd) for (int j = 0; j < ND; ++j) Jd[j] = 0.0f;
     region_dot<H,0,RT,FT,oT>(p, X, gR,   Jd ? nG : nullptr,        dX, Jd);
     region_dot<H,1,RE,FE,oE>(p, X, gR+4, Jd ? nG + NG : nullptr,   dX, Jd);
@@ -701,6 +719,7 @@ struct cp_model_twintrip {
     H sft = O::c(0.0f), sfr = O::c(0.0f);
     for (int k = 0; k < NTW; ++k) sft = sft + X[iFT+k];
     for (int k = 0; k < NTR; ++k) sfr = sfr + X[iFR+k];
+    if (GR) for (int q = 0; q < 4; ++q) sfr = sfr + X[iFG+q];                                       // acts on the slip length like epsilon
     H at = O::c(1.0f) - sft, ar = O::c(1.0f) - sfr;
     if (O::f(at - O::ld(p.w_floor)) < 0.0f) at = O::ld(p.w_floor);                                  // W_FLOOR
     if (O::f(ar - O::ld(p.w_floor)) < 0.0f) ar = O::ld(p.w_floor);
@@ -747,13 +766,14 @@ struct cp_model_twintrip {
     }
     if (AL) D[dJ2] = O::c(1.0f) + fi_j2m1<H>(p, X);
   }
-  //> j^2 - 1 of Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I
+  //> j^2 - 1 of Fi = (1 + Delta_V (sum(f_a) + sum(f_g)) + Delta_V_eps sum(w_E))^(1/3) I
   template<typename H>
   static H fi_j2m1(CP_CONSTANT param& p, CP_THREAD const H* X) {
     typedef cp_ops<H> O;
     if (!AL) return O::c(0.0f);
     H s = O::c(0.0f);
     for (int q = 0; q < 4; ++q) s = s + X[iFA+q];
+    if (GR) { H g = O::c(0.0f); for (int q = 0; q < 4; ++q) g = g + X[iFG+q]; s = s + g; }
     H x = O::ld(p.Delta_V) * s;
     if (cp_ldJ<float>(p.Delta_V_eps) != 0.0f) {
       H wT[4], wE[4], wA[4];
@@ -857,7 +877,7 @@ inline int cp_tdt_pack(const int* dims, const double* C66, const double* blob, c
   return int(b - blob);
 }
 
-//> supported twintrip configurations: N_tw, N_tr, alpha', twin/epsilon/alpha' region slip systems and families
+//> supported twintrip configurations: N_tw, N_tr, alpha' (see cp_model_twintrip), twin/epsilon/alpha' region slip systems and families
 #define CP_TT_CASES(X) X(0,0,0,0,0,0,0,0,0) \
                        X(0,12,0,0,0,0,0,0,0) \
                        X(0,12,1,0,0,0,0,0,0) \
@@ -932,7 +952,67 @@ inline int cp_tdt_pack(const int* dims, const double* C66, const double* blob, c
                        X(12,12,2,12,1,6,2,12,1) \
                        X(12,12,2,12,1,6,2,24,2) \
                        X(12,12,2,12,1,12,3,12,1) \
-                       X(12,12,2,12,1,12,3,24,2)
+                       X(12,12,2,12,1,12,3,24,2) \
+                       X(0,12,3,0,0,0,0,0,0) \
+                       X(0,12,3,0,0,0,0,12,1) \
+                       X(0,12,3,0,0,0,0,24,2) \
+                       X(0,12,3,0,0,3,1,0,0) \
+                       X(0,12,3,0,0,3,1,12,1) \
+                       X(0,12,3,0,0,3,1,24,2) \
+                       X(0,12,3,0,0,6,2,0,0) \
+                       X(0,12,3,0,0,6,2,12,1) \
+                       X(0,12,3,0,0,6,2,24,2) \
+                       X(0,12,3,0,0,12,3,0,0) \
+                       X(0,12,3,0,0,12,3,12,1) \
+                       X(0,12,3,0,0,12,3,24,2) \
+                       X(12,12,3,0,0,0,0,0,0) \
+                       X(12,12,3,0,0,0,0,12,1) \
+                       X(12,12,3,0,0,0,0,24,2) \
+                       X(12,12,3,0,0,3,1,0,0) \
+                       X(12,12,3,0,0,3,1,12,1) \
+                       X(12,12,3,0,0,3,1,24,2) \
+                       X(12,12,3,0,0,6,2,0,0) \
+                       X(12,12,3,0,0,6,2,12,1) \
+                       X(12,12,3,0,0,6,2,24,2) \
+                       X(12,12,3,0,0,12,3,0,0) \
+                       X(12,12,3,0,0,12,3,12,1) \
+                       X(12,12,3,0,0,12,3,24,2) \
+                       X(12,12,3,12,1,0,0,0,0) \
+                       X(12,12,3,12,1,0,0,12,1) \
+                       X(12,12,3,12,1,0,0,24,2) \
+                       X(12,12,3,12,1,3,1,0,0) \
+                       X(12,12,3,12,1,3,1,12,1) \
+                       X(12,12,3,12,1,3,1,24,2) \
+                       X(12,12,3,12,1,6,2,0,0) \
+                       X(12,12,3,12,1,6,2,12,1) \
+                       X(12,12,3,12,1,6,2,24,2) \
+                       X(12,12,3,12,1,12,3,0,0) \
+                       X(12,12,3,12,1,12,3,12,1) \
+                       X(12,12,3,12,1,12,3,24,2) \
+                       X(0,12,4,0,0,0,0,12,1) \
+                       X(0,12,4,0,0,0,0,24,2) \
+                       X(0,12,4,0,0,3,1,12,1) \
+                       X(0,12,4,0,0,3,1,24,2) \
+                       X(0,12,4,0,0,6,2,12,1) \
+                       X(0,12,4,0,0,6,2,24,2) \
+                       X(0,12,4,0,0,12,3,12,1) \
+                       X(0,12,4,0,0,12,3,24,2) \
+                       X(12,12,4,0,0,0,0,12,1) \
+                       X(12,12,4,0,0,0,0,24,2) \
+                       X(12,12,4,0,0,3,1,12,1) \
+                       X(12,12,4,0,0,3,1,24,2) \
+                       X(12,12,4,0,0,6,2,12,1) \
+                       X(12,12,4,0,0,6,2,24,2) \
+                       X(12,12,4,0,0,12,3,12,1) \
+                       X(12,12,4,0,0,12,3,24,2) \
+                       X(12,12,4,12,1,0,0,12,1) \
+                       X(12,12,4,12,1,0,0,24,2) \
+                       X(12,12,4,12,1,3,1,12,1) \
+                       X(12,12,4,12,1,3,1,24,2) \
+                       X(12,12,4,12,1,6,2,12,1) \
+                       X(12,12,4,12,1,6,2,24,2) \
+                       X(12,12,4,12,1,12,3,12,1) \
+                       X(12,12,4,12,1,12,3,24,2)
 
 //> host: unpack the blob of plastic_twintrip_GPUadd (layout documented there);
 //> dims = [N_tw, N_tr, alpha, N_sys/N_fam of twin, epsilon, alpha' regions (0: elastic), Reuss, sizeState].
@@ -1007,6 +1087,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   b += 216;
   q->Delta_V_eps = cp_to_pair(*b++);
   q->chi_alpha = cp_to_pair(*b++);
+  q->k_growth = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

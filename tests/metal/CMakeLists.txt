@@ -26,7 +26,7 @@ foreach(t test_df64 test_cp_kernel test_cp_slim test_cp_core)
   add_test(NAME metal.${t} COMMAND ${t})
 endforeach()
 add_test(NAME metal.test_twintrip_policy COMMAND test_twintrip_policy ${CMAKE_CURRENT_SOURCE_DIR}/data/twintrip_alpha.gold)
-# open_gate, C_backstress, alpha_stress_driven, Delta_V_eps and chi_alpha switched on
+# open_gate, C_backstress, alpha_stress_driven, Delta_V_eps, chi_alpha and k_growth switched on
 add_test(NAME metal.test_twintrip_policy_options COMMAND test_twintrip_policy ${CMAKE_CURRENT_SOURCE_DIR}/data/twintrip_options.gold)
 
 # GPU: shaders are read from the source tree (not the embedded copy), so edits are tested directly
