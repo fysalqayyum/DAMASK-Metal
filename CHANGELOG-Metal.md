@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: seven options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: eight options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -44,6 +44,10 @@ Versions are named `<DAMASK version>-metal.<n>`.
     the volume part stays in the eigenstrain (`Delta_V_alpha`, which should agree with n.d of the shape strain);
   - `Delta_V_eps`: volume change of epsilon in the eigenstrain, and the work of the mean stress on it in the
     barrier of gamma->epsilon (Delta_G(T) - V_mol Delta_V_eps tr(sigma)/3), with the tangent term. Without alpha' such a phase runs on the CPU.
+  - `f_gamma_min` (0 to < 0.5): retained austenite. The rates that use up austenite (twinning, gamma->epsilon,
+    growth of alpha') fall linearly to zero between an austenite fraction of 2 `f_gamma_min` and `f_gamma_min`
+    and are unchanged above. Without it a material point can transform completely, and the stress integration
+    of a point with almost no austenite left can fail.
 
 ## 3.1.0-metal.1: first public version
 

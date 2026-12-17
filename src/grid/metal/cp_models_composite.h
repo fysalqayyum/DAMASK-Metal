@@ -362,7 +362,7 @@ struct cp_twintrip_param {
   cp_pair rg0[3*CP_TT_FMAX], rn[3*CP_TT_FMAX], rxi_inf[3*CP_TT_FMAX], rh0[3*CP_TT_FMAX], ra[3*CP_TT_FMAX];
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
-          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth;
+          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Da[4*6*9];                                                                                // d (x) n (shape strain) of variant v on plane q at 9*(v+6*q)
@@ -506,6 +506,12 @@ struct cp_model_twintrip {
     for (int k = 0; k < NTR; ++k) w_g = w_g - X[iFR+k];
     if (GR) for (int q = 0; q < 4; ++q) w_g = w_g - X[iFG+q];
     if (O::f(w_g) < 0.0f) w_g = O::c(0.0f);
+    H w_t = w_g;                                                                                    // austenite open to transformation
+    if (cp_ldJ<float>(p.f_min) > 0.0f) {                                                            // retained austenite
+      H c = (w_g - O::ld(p.f_min)) / O::ld(p.f_min);
+      if (O::f(c) < 0.0f) c = O::c(0.0f);
+      if (O::f(c) < 1.0f) w_t = w_g * c;
+    }
     const H kT = O::ld(p.k_B) * T;
     const bool strain = AL && p.shape && mode >= 0 && !La;                                          // alpha' shape strain in Lp
     const H third = O::ld(p.two_thirds) * O::c(0.5f);
@@ -589,13 +595,13 @@ struct cp_model_twintrip {
           dPn = aV * (Pn - O::c(1.0f));                                                             // 0 for the open gate
           H Lam = kind == 0 ? D[dLT+k] : D[dLR+k];
           H V = O::ld(p.pi_4) * Lam * Lam * (kind == 0 ? O::ld(p.t_tw[k]) : O::ld(p.t_tr[k]));
-          H c = w_g * V * Pn * P;
+          H c = w_t * V * Pn * P;
           fd[k] = c * N0;
           if (mode < 0 || O::f(fd[k]) == 0.0f && O::f(c) == 0.0f) continue;
           H gch = kind == 0 ? O::ld(p.gch_tw[k]) : O::ld(p.gamma_eps);
           for (int m = 0; m < 9; ++m) Lp[m] = Lp[m] + gch * fd[k] * O::ld(p.P9_tw[9*k+m]);
           if (mode == 0) continue;
-          J dfd = J(O::f(w_g * V * N0 * (P * dPn + Pn * dP)));
+          J dfd = J(O::f(w_t * V * N0 * (P * dPn + Pn * dP)));
           rank1<J>(Km, J(O::f(gch)) * dfd, p.P9_tw + 9*k, p.Pv_tw + 6*k, p.P9_tw + 9*k, mode);
           J cn = J(O::f(gch * c)) / J(3.0f * O::f(Ln));
           J a2 = cn * (O::f(gd[s2]) < 0.0f ? -dgd[s2] : dgd[s2]) * J(O::f(r1));
@@ -604,7 +610,7 @@ struct cp_model_twintrip {
           if (a1 != J(0)) rank1<J>(Km, a1, p.P9_tw + 9*k, p.Pv_sl + 6*s1, p.P9_sl + 9*s1, mode);
           J dfp = J(0);
           if (dth != J(0) && O::f(dP) != 0.0f) {                                                    // barrier depends on the mean stress
-            dfp = -(J(O::f(gch * w_g * V * N0 * Pn * dP * tau / tau_hat)) * dth);
+            dfp = -(J(O::f(gch * w_t * V * N0 * Pn * dP * tau / tau_hat)) * dth);
             for (int a = 0; a < 3; ++a) { const int c = mode == 1 ? a : 4*a; for (int m = 0; m < 9; ++m) Km[m+9*c] += dfp * cp_ldJ<J>(p.P9_tw[9*k+m]); }
           }
           if (strain && kind == 1 && dfp != J(0)) for (int a = 0; a < 3; ++a) dS[9*(k/3) + (mode == 1 ? a : 4*a)] += dfp;
@@ -689,12 +695,12 @@ struct cp_model_twintrip {
             Fv[v] = O::f(x) < 80.0f ? O::c(1.0f) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
             Fs = Fs + Fv[v];
           }
-          const H amp = O::ld(p.k_growth) * w_g * (wE[q] + wA[q]) * sg;
+          const H amp = O::ld(p.k_growth) * w_t * (wE[q] + wA[q]) * sg;
           fa[4+q] = amp * Fs;
           if (strain) {
             J dA[9];
             if (mode > 0) for (int c = 0; c < nc; ++c)
-              dA[c] = cp_ldJ<J>(p.k_growth) * J(O::f(w_g * (wE[q] + wA[q]))) * dsg[c];
+              dA[c] = cp_ldJ<J>(p.k_growth) * J(O::f(w_t * (wE[q] + wA[q]))) * dsg[c];
             shape_strain<H>(p, q, amp, Fv, E, Ev, dA, Lp, Km, mode);
           }
         }
@@ -1203,6 +1209,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->shape = int(*b++);
   for (int k = 0; k < 216; ++k) q->Da[k] = cp_to_pair(b[k]);
   b += 216;
+  q->f_min = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
