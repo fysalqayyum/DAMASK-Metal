@@ -17,6 +17,8 @@
 !> intersection kinetics) with a driving force factor 1/(1+exp(Delta_G_alpha(T)/G_s)); its volume
 !> change gives the isotropic eigenstrain Fi = (1 + Delta_V sum(f_a) + Delta_V_eps sum(w_E))^(1/3) I, with
 !> Delta_V_eps = 0 by default.
+!> Option chi_alpha (0..1): share of the epsilon shear on plane p itself that also forms alpha' there, i.e.
+!> inside a single set of epsilon bands; 0 (default): only at intersections, 1: no difference between planes.
 !> Option open_gate: twins and epsilon also nucleate at tau >= tau_r, i.e. without the limit and the
 !> cross-slip factor P_ncs of Wong et al. (2016); the rate is then set by exp(-(tau_hat/tau)^r) alone.
 !> Option alpha_stress_driven: Delta_G_alpha(T) - max_v V_mol sigma:(n_v (x) d_v) replaces Delta_G_alpha(T)
@@ -47,7 +49,7 @@ submodule(phase:plastic) twintrip
   type :: tParameters
     real(pREAL) :: &
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
-      k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, C_bs
+      k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
@@ -294,6 +296,8 @@ module function plastic_twintrip_init() result(myPlasticity)
         prm%Delta_V = pl%get_asReal('Delta_V_alpha',defaultVal=0.03_pREAL)
         if (prm%G_s <= 0.0_pREAL)     extmsg = trim(extmsg)//' G_s'
         if (prm%Delta_V < 0.0_pREAL)  extmsg = trim(extmsg)//' Delta_V_alpha'
+        prm%chi_alpha = pl%get_asReal('chi_alpha',defaultVal=0.0_pREAL)
+        if (prm%chi_alpha < 0.0_pREAL .or. prm%chi_alpha > 1.0_pREAL) extmsg = trim(extmsg)//' chi_alpha'
         prm%alpha_stress = pl%get_asBool('alpha_stress_driven',defaultVal=.false.)
         if (prm%alpha_stress) then
           if (norm2(pl%get_as1dReal('d_alpha',requiredSize=3)) > 0.5_pREAL) &                        ! shape strain, not a unit direction
@@ -1064,7 +1068,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
           if (prm%alpha_stress) &                                                                   ! best variant of the plane, stress in the austenite
             dG = dG - maxval([(math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)),i=1,6)])
           fd_a(p) = prm%k_alpha/(1.0_pREAL + exp(dG/prm%G_s)) &
-                  * wE(p)*(sum(S_p) - S_p(p))
+                  * wE(p)*(sum(S_p) - (1.0_pREAL - prm%chi_alpha)*S_p(p))
         end do
       end if
     end if
@@ -1215,7 +1219,8 @@ end subroutine kinetics_sl
 !> P_sl, n0_sl, P_tw; forestProjection, h_sl_sl, (h_sl_tw), (h_sl_tr), (h_tw_tw), (h_tr_tr);
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
-!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps] (see cp_twintrip_pack).
+!> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
+!> chi_alpha] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1294,7 +1299,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     sc(20) = elastic_nu(ph,1,prm%isotropic_bound)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
             merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
-            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps]
+            merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha]
 
     block
       integer :: l

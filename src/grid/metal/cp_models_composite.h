@@ -362,7 +362,7 @@ struct cp_twintrip_param {
   cp_pair rg0[3*CP_TT_FMAX], rn[3*CP_TT_FMAX], rxi_inf[3*CP_TT_FMAX], rh0[3*CP_TT_FMAX], ra[3*CP_TT_FMAX];
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
-          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps;
+          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   float   atol[CP_TT_NDMAX];
@@ -602,7 +602,7 @@ struct cp_model_twintrip {
           const H x = (dG0 - U) / O::ld(p.G_s);
           ka = O::f(x) < 80.0f ? O::ld(p.k_alpha) / (O::c(1.0f) + O::ex(x)) : O::c(0.0f);
         }
-        fd_a[q] = ka * wE[q] * (St - Sp[q]);
+        fd_a[q] = ka * wE[q] * (St - (O::c(1.0f) - O::ld(p.chi_alpha)) * Sp[q]);
       }
     }
     if (AL && mode > 0) for (int q = 0; q < 9*(mode == 1 ? 6 : 9); ++q) Km[q] *= J(O::f(j2));       // dLp/dS = j^2 dLp/dMp
@@ -1006,6 +1006,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   for (int v = 0; v < 24; ++v) voigt(b+9*v, q->Ua+6*v);
   b += 216;
   q->Delta_V_eps = cp_to_pair(*b++);
+  q->chi_alpha = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
