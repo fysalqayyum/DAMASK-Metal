@@ -1,0 +1,134 @@
+type: twintrip
+
+# Metastable austenitic stainless steel with gamma -> epsilon -> alpha' and direct growth of alpha':
+# shows every option of twintrip. The kinetic parameters (i_tr, Delta_G, p_tr, k_alpha, k_growth,
+# Delta_G_alpha, G_s, C_backstress, slip of alpha') are STARTING VALUES, not a calibration; fit them to
+# stress-strain curves and phase fractions of the steel in question. Crystallography, volume changes,
+# elastic constants and stacking fault energy are taken from the references.
+# Use with a cF Hooke law for the austenite, e.g. C_11 197e9, C_12 134e9, C_44 105e9 (Lindroos et al.).
+references:
+  - S.L. Wong et al.,
+    Acta Materialia 118:140-151, 2016,
+    https://doi.org/10.1016/j.actamat.2016.07.032
+  - M. Boenisch et al.,
+    International Journal of Plasticity, 2023,
+    https://doi.org/10.1016/j.ijplas.2023.103767
+    (habit plane and shape strain of alpha'; volume change of alpha' +2.4 %, of epsilon -1 to -1.25 %)
+  - M. Lindroos, M. Isakov, A. Laukkanen,
+    International Journal of Solids and Structures 236-237:111322, 2022,
+    https://doi.org/10.1016/j.ijsolstr.2021.111322
+    (elastic constants of austenite and alpha' in 301LN)
+  - B. Neding et al.,
+    Materials Science and Engineering A 832:142403, 2022,
+    https://doi.org/10.1016/j.msea.2021.142403
+    (stacking fault energy of steel 301 at 25, 45 and 70 C; straight line through the three values)
+  - X.-S. Yang, S. Sun, T.-Y. Zhang,
+    Acta Materialia 95:264-273, 2015,
+    https://doi.org/10.1016/j.actamat.2015.05.034
+    (alpha' inside single epsilon laths, growth into the austenite)
+  - D. Kaoumi, J. Liu,
+    Materials Science and Engineering A 715:73-82, 2018,
+    https://doi.org/10.1016/j.msea.2017.12.036
+    (alpha' nucleated at epsilon bands grows into the austenite while the sample is strained)
+
+output: [rho_mob, gamma_sl, f_tr, f_eps, f_alpha, f_growth, misfit, gamma_sl_alpha]
+# f_eps, f_alpha: fractions per {111} plane; f_alpha includes f_growth, the part grown into the austenite
+
+elastic_mixing: Reuss
+
+# austenite glide (as dislotwin)
+N_sl: [12]
+f_edge: [1.0]
+b_sl: [2.56e-10]
+Q_sl: [3.5e-19]
+p_sl: [0.325]
+q_sl: [1.55]
+B: [0.001]
+i_sl: [30.0]
+v_0: [1.4e+3]
+tau_0: [4.5e+8]
+D_a: 2.0
+Q_cl: 3.0e-19
+rho_mob_0: [1.0e+12]
+rho_dip_0: [1.0e+10]
+h_sl-sl: [0.122, 0.122, 0.625, 0.07, 0.137, 0.137, 0.122]
+
+# gamma->epsilon (nucleation as in dislotwin)
+N_tr: [12]
+b_tr: [1.47e-10]
+L_tr: 2.21e-7
+i_tr: 0.003
+t_tr: [1.0e-6]
+p_tr: [3]
+V_mol: 7.09e-6
+Delta_G: -300.0           # J/mol at T_ref
+Delta_G,T: 5.9            # J/(mol K); fault energy slope / (2 x molar surface density of {111})
+h_tr-tr: [0.0, 0.0]
+h_sl-tr: [0.05, 0.05, 0.05]
+c/a_eps: 1.633
+
+# fault energy and cross slip
+T_ref: 297.15
+Gamma_sf: 7.97e-3         # J/m^2 at T_ref
+Gamma_sf,T: 3.515e-4      # J/(m^2 K)
+x_c: 1.0e-9
+V_cs: 1.67e-29
+D: 3.0e-5
+
+# open_gate: epsilon also nucleates at tau >= tau_r (no cross-slip limit); the rate is set by
+# exp(-(tau_hat/tau)^p_tr) alone
+open_gate: true
+
+# Delta_V_eps: volume change of epsilon. Enters the eigenstrain and, as work of the mean stress,
+# the barrier of gamma->epsilon (contraction: compression helps)
+Delta_V_eps: -0.011
+
+# alpha' (k_alpha > 0 switches it on)
+k_alpha: 1000.0           # rate of epsilon -> alpha'
+G_s: 80.0                 # J/mol, width of the barrier distribution
+Delta_G_alpha: 300.0      # J/mol at T_ref, barrier of alpha'
+Delta_G_alpha,T: 1.39     # J/(mol K), latent heat / T0
+Delta_V_alpha: 0.024      # volume change of alpha'
+C_11_alpha: 236.0e+9
+C_12_alpha: 140.0e+9
+C_44_alpha: 116.0e+9
+N_sl_alpha: [12]
+dot_gamma_0_sl_alpha: [1.0e-3]
+n_sl_alpha: [20]
+xi_0_sl_alpha: [6.0e+8]
+xi_inf_sl_alpha: [1.2e+9]
+h_0_sl_alpha: [9.0e+8]
+a_sl_alpha: [1.0]
+
+# alpha_stress_driven: the rate of each of the 6 variants of a {111} plane follows the work of the stress
+# on its shape strain, 1/(1+exp((Delta_G_alpha(T) - V_mol M:(n (x) d))/G_s)).
+# n_alpha: habit plane normal, d_alpha: shape strain vector (not a unit vector: |d| is the shape strain,
+# n.d the dilatation), p_alpha: the {111} plane this variant belongs to. The other 23 variants follow
+# from the cubic symmetry.
+alpha_stress_driven: true
+n_alpha: [-0.598, -0.780, -0.183]
+d_alpha: [0.153, -0.160, 0.047]
+p_alpha: [1, 1, -1]
+
+# chi_alpha (0..1): share of alpha' that forms inside a single set of epsilon bands; 0: only where bands
+# of two planes intersect
+chi_alpha: 1.0
+
+# k_growth (> 0, needs alpha_stress_driven): alpha' grows from the bands of a plane into the austenite,
+# rate = k_growth x austenite left x (epsilon + alpha' of the plane) x sum of |slip rates| x sum over the
+# variants of the factor above. Autocatalytic: use strain increments of about 1e-3 or less.
+k_growth: 25.0
+
+# alpha_shape_strain (needs alpha_stress_driven): the shape strain d (x) n of the variants is part of the
+# plastic velocity gradient (its volume part stays in the eigenstrain); alpha' from epsilon adds only the
+# strain that the epsilon shear has not supplied, and the same difference does the work in the rate.
+alpha_shape_strain: true
+
+# C_backstress (Pa): alpha' and the rest carry different stress when their plastic strains differ
+C_backstress: 2.0e+8
+
+# f_gamma_min (0 to < 0.5): retained austenite. The rates that use up austenite (gamma -> epsilon, twinning,
+# growth of alpha') fall linearly to zero between an austenite fraction of 2 f_gamma_min and f_gamma_min.
+# With growth and iso-stress mixing a value of about 0.05 is needed for the stress integration to stay
+# stable when a material point is nearly transformed.
+f_gamma_min: 0.05
