@@ -42,6 +42,8 @@
 !> / (max(w_g,f_gamma_min,W_FLOOR) b Lambda_sl), sigma_m = tr(M)/3 of the austenite: an expansion against a
 !> compressive mean stress stores more, under a tensile mean stress less, none above sigma_GJ. The same amount on
 !> every system (the expansion is isotropic). It acts on the state only, Lp and its tangent do not change.
+!> Option f_site0 (>= 0, default 0, needs k_growth): constant density of sites. The growth rate on plane p uses
+!> (w_E,p + w_A,p + f_site0) instead of (w_E,p + w_A,p), so alpha' can start on a plane that holds no epsilon.
 !> Option alpha_shape_strain (needs alpha_stress_driven): the shape strain d (x) n of the alpha' variants is part
 !> of the deformation. All 6 variants v of a plane form at their own rate (factor 1/(1+exp(x_v)) each, instead
 !> of the best variant only), and
@@ -77,7 +79,7 @@ submodule(phase:plastic) twintrip
   type :: tParameters
     real(pREAL) :: &
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
-      k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL
+      k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL, f_site0 = 0.0_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
@@ -317,6 +319,10 @@ module function plastic_twintrip_init() result(myPlasticity)
       extmsg = trim(extmsg)//' alpha_shape_strain (needs N_tr and k_alpha > 0)'
     if (prm%sum_N_tr == 0 .and. pl%get_asReal('k_growth',defaultVal=0.0_pREAL) > 0.0_pREAL) &
       extmsg = trim(extmsg)//' k_growth (needs N_tr)'
+    prm%f_site0 = pl%get_asReal('f_site0',defaultVal=0.0_pREAL)
+    if (prm%f_site0 < 0.0_pREAL) extmsg = trim(extmsg)//' f_site0'
+    if (prm%f_site0 > 0.0_pREAL .and. .not. (pl%get_asReal('k_growth',defaultVal=0.0_pREAL) > 0.0_pREAL)) &
+      extmsg = trim(extmsg)//' f_site0 (needs k_growth)'
     prm%k_GJ = pl%get_asReal('k_GJ',defaultVal=0.0_pREAL)
     if (prm%k_GJ < 0.0_pREAL) extmsg = trim(extmsg)//' k_GJ'
     if (prm%k_GJ > 0.0_pREAL) then
@@ -1242,12 +1248,12 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
         end if
         if (prm%growth) then                                                                        ! all 6 variants
           dG = prm%Delta_G_alpha%at(T)
-          amp = prm%k_growth*w_t*(wE(p) + wA(p))*sum(abs(gd))
+          amp = prm%k_growth*w_t*(wE(p) + wA(p) + prm%f_site0)*sum(abs(gd))
           do i = 1, 6
             F_v(i) = logistic((dG - math_tensordot(M_o,prm%U_a(1:3,1:3,i,p)))/prm%G_s)
           end do
           if (present(fd_g)) fd_g(p) = amp*sum(F_v)
-          if (dstrain) dA = prm%k_growth*w_t*(wE(p) + wA(p))*dsgd
+          if (dstrain) dA = prm%k_growth*w_t*(wE(p) + wA(p) + prm%f_site0)*dsgd
           if (strain) call shape_strain(p,amp,F_v,reshape(spread(0.0_pREAL,1,9),[3,3]),prm%U_a(1:3,1:3,1:6,p),dA)
         end if
       end do
@@ -1439,7 +1445,7 @@ end subroutine kinetics_sl
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
-!> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ] (see cp_twintrip_pack).
+!> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1519,7 +1525,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
     blob = [blob, sc, merge(1.0_pREAL,0.0_pREAL,prm%extendedDislocations), merge(1.0_pREAL,0.0_pREAL,prm%omitDipoles), &
             merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
             merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha, prm%k_growth, &
-            merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216]), prm%f_min, prm%k_GJ, prm%sigma_GJ]
+            merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216]), prm%f_min, prm%k_GJ, prm%sigma_GJ, prm%f_site0]
 
     block
       integer :: l

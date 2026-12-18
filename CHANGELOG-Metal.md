@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: nine options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: ten options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -51,6 +51,8 @@ Versions are named `<DAMASK version>-metal.<n>`.
   - `k_GJ` with `sigma_GJ` (Pa): dislocation storage in the austenite from accommodating the volume change of
     new alpha' (Greenwood-Johnson), proportional to the alpha' rate and to max(1 - sigma_m/sigma_GJ, 0) with the
     mean stress sigma_m of the austenite, so it is larger in compression than in tension.
+  - `f_site0` (needs `k_growth`): constant density of sites, added to the band fraction in the growth rate of
+    alpha', so that alpha' can start on a plane without epsilon.
 
 ## 3.1.0-metal.1: first public version
 
