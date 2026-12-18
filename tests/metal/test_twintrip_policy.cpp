@@ -35,7 +35,7 @@ static bool shape_check(const cp_twintrip_param& p_in, std::vector<double> X, do
   X[M::iFR+k0] = F0;
   for (int q = 0; q < 4; ++q) X[M::iFA+q] = 0.0;
   if (M::GR) for (int q = 0; q < 4; ++q) X[M::iFG+q] = 0.0;
-  p.C_bs = cp_to_pair(0.0); p.chi_alpha = cp_to_pair(1.0); p.k_growth = cp_to_pair(0.0); p.k_band = cp_to_pair(0.0);   // epsilon route alone
+  p.C_bs = cp_to_pair(0.0); p.chi_alpha = cp_to_pair(1.0); p.k_growth = cp_to_pair(0.0); p.k_band = cp_to_pair(0.0); p.c_eps = cp_to_pair(0.0);   // epsilon route alone
   const double S[6] = {3.0e8, -1.0e8, 0.5e8, 0.7e8, -0.4e8, 0.2e8};
   double D[M::NDEP];
   M::template dependent<double>(p, X.data(), nullptr, T, D);                                        // kept fixed: constant Mp = j^2 S

@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: eleven options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: twelve options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -57,6 +57,9 @@ Versions are named `<DAMASK version>-metal.<n>`.
     without epsilon). A state per {111} plane holds the fraction of the plane in slip bands; it grows with the
     slip on that plane. alpha' forms at the bands or at their crossings, with the variants, driving force and
     shape strain of the growth. Output `f_band`.
+  - `eps_from_bands` with `m_eps_band` (needs `k_band`): epsilon forms with the slip bands, a fixed share of
+    the austenite per unit of band fraction, on all three systems of the plane and in both senses of the load;
+    it replaces the nucleation law of epsilon. Its shear is part of the slip that built the band (no term in Lp).
 
 ## 3.1.0-metal.1: first public version
 

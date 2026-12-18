@@ -363,7 +363,7 @@ struct cp_twintrip_param {
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ, f_site0,
-          k_band, a_band_0, m_band, chi_band;
+          k_band, a_band_0, m_band, chi_band, c_eps, m_eps;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Da[4*6*9];                                                                                // d (x) n (shape strain) of variant v on plane q at 9*(v+6*q)
@@ -559,6 +559,18 @@ struct cp_model_twintrip {
       const H aV = O::ld(p.V_cs) / kT;
       for (int kind = 0; kind < 2; ++kind) {
         if ((kind == 0 && NTW == 0) || (kind == 1 && NTR == 0)) continue;
+        if (kind == 1 && BD && cp_ldJ<float>(p.c_eps) > 0.0f) {                                    // epsilon forms with the slip bands, no shear of its own
+          H a = O::ld(p.c_eps) * w_t * O::ld(p.a_band_0);
+          if (cp_ldJ<float>(p.m_band) > 0.0f) a = a * O::ex(O::ld(p.m_band) * O::lg(O::ld(p.poly[0]) / Gsf));
+          if (cp_ldJ<float>(p.m_eps)  > 0.0f) a = a * O::ex(O::ld(p.m_eps)  * O::lg(O::ld(p.poly[0]) / Gsf));
+          for (int q = 0; q < 4; ++q) {
+            H r = O::c(1.0f) - X[iSB+q];
+            if (O::f(r) < 0.0f) r = O::c(0.0f);
+            const H f = a * r * (O::ab(gd[3*q]) + O::ab(gd[3*q+1]) + O::ab(gd[3*q+2])) / O::c(3.0f);
+            fd_tr[3*q] = f; fd_tr[3*q+1] = f; fd_tr[3*q+2] = f;
+          }
+          continue;
+        }
         CP_THREAD H* fd = kind == 0 ? fd_tw : fd_tr;
         H tau_hat, Ln;
         J dth = J(0);                                                                               // d tau_hat/d M_kk
@@ -637,7 +649,7 @@ struct cp_model_twintrip {
       H Sp[4], St = O::c(0.0f), fa[8];
       for (int q = 0; q < 4; ++q) {
         Sp[q] = wE[q] * gR[4+q];
-        if (NTR > 0) Sp[q] = Sp[q] + O::ld(p.gamma_eps) * (fd_tr[3*q] + fd_tr[3*q+1] + fd_tr[3*q+2]);
+        if (NTR > 0 && !(BD && cp_ldJ<float>(p.c_eps) > 0.0f)) Sp[q] = Sp[q] + O::ld(p.gamma_eps) * (fd_tr[3*q] + fd_tr[3*q+1] + fd_tr[3*q+2]);
         St = St + Sp[q];
       }
       const H dG0 = poly<H>(p, 2, T);
@@ -1314,6 +1326,8 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->a_band_0 = cp_to_pair(*b++);
   q->m_band = cp_to_pair(*b++);
   q->chi_band = cp_to_pair(*b++);
+  q->c_eps = cp_to_pair(*b++);
+  q->m_eps = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

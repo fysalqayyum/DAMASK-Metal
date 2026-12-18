@@ -51,6 +51,11 @@
 !> Sites on plane p: chi_band s_b,p + (1 - chi_band) s_b,p sum_(q/=p) s_b,q (the bands alone, or their crossings
 !> with the bands of the other planes). The rate of f_g on plane p gets k_band w_t site_p sum_i |dot_gamma_i|
 !> sum_v F_v, with the same variants, driving force and shape strain as the growth (k_growth may be 0).
+!> Option eps_from_bands (> 0, needs k_band and N_tr) with m_eps_band (>= 0, default 0): epsilon forms with the
+!> slip bands instead of by the nucleation law,
+!>   d f_tr/dt on plane p = c(T) w_t d s_b,p/dt, c(T) = eps_from_bands (Gamma_sf(T_ref)/Gamma_sf(T))^m_eps_band,
+!> in equal parts on the three systems of the plane, whatever the sense of the stress. This epsilon is made of
+!> the faults of the slip that built the band, so its shear is part of that slip: it adds nothing to Lp.
 !> Option alpha_shape_strain (needs alpha_stress_driven): the shape strain d (x) n of the alpha' variants is part
 !> of the deformation. All 6 variants v of a plane form at their own rate (factor 1/(1+exp(x_v)) each, instead
 !> of the best variant only), and
@@ -87,7 +92,8 @@ submodule(phase:plastic) twintrip
     real(pREAL) :: &
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
       k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL, f_site0 = 0.0_pREAL, &
-      k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL
+      k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL, &
+      c_eps = 0.0_pREAL, m_eps = 0.0_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
@@ -106,6 +112,7 @@ submodule(phase:plastic) twintrip
                alpha_stress = .false., &                                                            !< work of the stress on the alpha' shape strain in the driving force
                growth = .false., &                                                                  !< alpha' grows from the band into the austenite
                band = .false., &                                                                    !< slip bands are sites for alpha'
+               epsband = .false., &                                                                 !< epsilon forms with the slip bands
                shape = .false., &                                                                   !< shape strain of alpha' in Lp
                open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
@@ -397,6 +404,14 @@ module function plastic_twintrip_init() result(myPlasticity)
         if (prm%m_band < 0.0_pREAL)    extmsg = trim(extmsg)//' m_band'
         if (prm%chi_band < 0.0_pREAL .or. prm%chi_band > 1.0_pREAL) extmsg = trim(extmsg)//' chi_band'
         prm%growth = .true.                                                                         ! the alpha' from bands is part of f_g
+      end if
+      prm%c_eps = pl%get_asReal('eps_from_bands',defaultVal=0.0_pREAL)
+      prm%epsband = prm%c_eps > 0.0_pREAL
+      if (prm%c_eps < 0.0_pREAL) extmsg = trim(extmsg)//' eps_from_bands'
+      if (prm%epsband) then
+        prm%m_eps = pl%get_asReal('m_eps_band',defaultVal=0.0_pREAL)
+        if (.not. prm%band .or. prm%sum_N_tr == 0) extmsg = trim(extmsg)//' eps_from_bands (needs k_band > 0 and N_tr)'
+        if (prm%m_eps < 0.0_pREAL) extmsg = trim(extmsg)//' m_eps_band'
       end if
       prm%user_C_hP = pl%contains('C_11_eps')
       if (prm%user_C_hP) &
@@ -1218,7 +1233,15 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
       dth = 0.0_pREAL
       call nucleation(fd_tw,prm%r,prm%L_tw,prm%t_tw,dst%Lambda_tw(:,en),prm%gamma_char_tw)
     end if
-    if (prm%sum_N_tr > 0) then
+    if (prm%epsband) then                                                                           ! epsilon forms with the slip bands, no shear of its own
+      amp = prm%c_eps*w_t*prm%a_band_0
+      if (prm%m_band > 0.0_pREAL) amp = amp*(prm%Gamma_sf%at(prm%Gamma_sf%x_ref)/Gamma_sf)**prm%m_band
+      if (prm%m_eps  > 0.0_pREAL) amp = amp*(prm%Gamma_sf%at(prm%Gamma_sf%x_ref)/Gamma_sf)**prm%m_eps
+      do p = 1, 4
+        fd_tr(3*p-2:3*p) = amp*max(1.0_pREAL - stt%s_b(p,en),0.0_pREAL)*sum(abs(gd(3*p-2:3*p)))/3.0_pREAL
+      end do
+      if (dstrain) dfd_tr = 0.0_pREAL
+    elseif (prm%sum_N_tr > 0) then
       dG = prm%Delta_G%at(T)
       dth = 0.0_pREAL
       if (dNeq0(prm%Delta_V_eps)) then                                                              ! work of the mean stress on the volume change of epsilon
@@ -1252,6 +1275,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
       do p = 1, 4
         S_p(p) = wE(p)*gE(p) + GAMMA_EPS*sum(fd_tr(3*p-2:3*p))
       end do
+      if (prm%epsband) S_p = wE*gE                                                                  ! epsilon from bands brings no shear
       dA = 0.0_pREAL
       if (prm%band) then                                                                            ! sites in slip bands
         site = min(max(stt%s_b(1:4,en),0.0_pREAL),1.0_pREAL)
@@ -1496,7 +1520,8 @@ end subroutine kinetics_sl
 !> b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron; (t_tw, r, gamma_char_tw); (t_tr, s); pair;
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
-!> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band] (see cp_twintrip_pack).
+!> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band,
+!> eps_from_bands, m_eps_band] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1577,7 +1602,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
             merge(1.0_pREAL,0.0_pREAL,prm%open_gate), prm%C_bs, &
             merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha, prm%k_growth, &
             merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216]), prm%f_min, prm%k_GJ, prm%sigma_GJ, prm%f_site0, &
-            prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band]
+            prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band, prm%c_eps, prm%m_eps]
 
     block
       integer :: l
