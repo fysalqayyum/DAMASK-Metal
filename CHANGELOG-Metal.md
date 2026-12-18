@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: twelve options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: fourteen options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -60,6 +60,10 @@ Versions are named `<DAMASK version>-metal.<n>`.
   - `eps_from_bands` with `m_eps_band` (needs `k_band`): epsilon forms with the slip bands, a fixed share of
     the austenite per unit of band fraction, on all three systems of the plane and in both senses of the load;
     it replaces the nucleation law of epsilon. Its shear is part of the slip that built the band (no term in Lp).
+  - `alpha_work_deviatoric: true`: the work term of the alpha' variants is taken with the deviator of the shape
+    strain, so the mean stress does not act on its volume part.
+  - `misfit_transformation: true` (needs `C_backstress` and `k_band` or `k_growth`): the alpha' formed in the
+    austenite brings the transformation strain of its variants into the misfit of `C_backstress`.
 
 ## 3.1.0-metal.1: first public version
 

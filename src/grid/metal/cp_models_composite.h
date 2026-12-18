@@ -371,7 +371,7 @@ struct cp_twintrip_param {
   int     rfam[3*CP_TT_RMAX];
   int     pair[24];                                                                                 // nucleation slip pair of each twin system (0-based)
   int     poly_n[3];
-  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, shape, pad[2];
+  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, shape, mtr, wdev;
 };
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
@@ -491,12 +491,13 @@ struct cp_model_twintrip {
   static void rates(CP_CONSTANT param& p, CP_THREAD const H* S, CP_THREAD const H* X, CP_THREAD const H* D, H T,
                     CP_THREAD H* gd, CP_THREAD H* fd_tw, CP_THREAD H* fd_tr, CP_THREAD H* gR, CP_THREAD H* fd_a,
                     CP_THREAD H* Lp, CP_THREAD typename cp_ops<H>::J* Km, int mode, CP_THREAD float* nG = nullptr,
-                    CP_THREAD H* La = nullptr) {
+                    CP_THREAD H* La = nullptr, CP_THREAD H* Et = nullptr) {
     typedef cp_ops<H> O;
     typedef typename O::J J;
     if (mode >= 0) for (int k = 0; k < 9; ++k) Lp[k] = O::c(0.0f);
     if (mode > 0) for (int q = 0; q < 9*(mode == 1 ? 6 : 9); ++q) Km[q] = J(0);
     if (La) for (int k = 0; k < 9; ++k) La[k] = O::c(0.0f);
+    if (Et) for (int k = 0; k < 9; ++k) Et[k] = O::c(0.0f);                                         // rate of the transformation strain of the alpha' formed in the austenite
     H Mp[6], Sm[6], Sa[6];                                                                          // Mp = Fi^T Fi S; Sm: austenite, twins, epsilon; Sa: alpha'
     const H j2 = AL ? D[dJ2] : O::c(1.0f);
     for (int k = 0; k < 6; ++k) Mp[k] = AL ? S[k] * j2 : S[k];
@@ -722,6 +723,10 @@ struct cp_model_twintrip {
             amp = amp + c_b * sg;
           }
           fa[4+q] = amp * Fs;
+          if (Et) for (int v = 0; v < 6; ++v) {
+            const H aF = amp * Fv[v];
+            for (int m = 0; m < 9; ++m) Et[m] = Et[m] + aF * O::ld(p.Da[9*(v+6*q)+m]);
+          }
           if (strain) {
             J dA[9];
             if (mode > 0) for (int c = 0; c < nc; ++c)
@@ -762,7 +767,10 @@ struct cp_model_twintrip {
       for (int c = 0; c < nc; ++c) {
         J w;                                                                                        // W_v, column c
         if (mode == 1) w = cp_ldJ<J>(p.Ua[6*(v+6*q)+c]) - J(O::f(Ev[c]));
-        else { const int a = c % 3, b = c / 3; w = cp_ldJ<J>(p.V_mol) * (cp_ldJ<J>(Da[CP_IDX(b,a)]) - J(O::f(E[c]))); }
+        else {
+          const int a = c % 3, b = c / 3; w = cp_ldJ<J>(p.V_mol) * (cp_ldJ<J>(Da[CP_IDX(b,a)]) - J(O::f(E[c])));
+          if (p.wdev && a == b) w -= cp_ldJ<J>(p.V_mol) * (cp_ldJ<J>(Da[0]) + cp_ldJ<J>(Da[4]) + cp_ldJ<J>(Da[8])) / J(3);   // work term without the volume part
+        }
         for (int m = 0; m < 9; ++m) Km[m+9*c] += cw * J(O::f(Dv[m])) * w;
       }
     }
@@ -783,8 +791,8 @@ struct cp_model_twintrip {
     typedef cp_ops<H> O;
     H gd[NS], ft[NTW > 0 ? NTW : 1], fr[NTR > 0 ? NTR : 1], gR[12], fa[8];
     float nG[3*NG > 0 ? 3*NG : 1];
-    H Lt[BS ? 9 : 1], La[BS ? 9 : 1];
-    if (BS) rates<H>(p, S, X, D, T, gd, ft, fr, gR, fa, Lt, nullptr, 0, Jd ? nG : nullptr, La);
+    H Lt[BS ? 9 : 1], La[BS ? 9 : 1], Et[BS ? 9 : 1];
+    if (BS) rates<H>(p, S, X, D, T, gd, ft, fr, gR, fa, Lt, nullptr, 0, Jd ? nG : nullptr, La, p.mtr ? Et : nullptr);
     else    rates<H>(p, S, X, D, T, gd, ft, fr, gR, fa, nullptr, nullptr, -1, Jd ? nG : nullptr);
     const H j2 = AL ? D[dJ2] : O::c(1.0f);
     H Mp[6], Sm[6], Sa[6];
@@ -855,6 +863,7 @@ struct cp_model_twintrip {
       for (int k = 0; k < 6; ++k) {
         const int a = CP_IDX(cp_voigt_i(k),cp_voigt_j(k)), c = CP_IDX(cp_voigt_j(k),cp_voigt_i(k));
         dX[oZ+k] = O::c(0.5f) * (f * (Lt[a] + Lt[c]) - (La[a] + La[c])) / v;
+        if (p.mtr) dX[oZ+k] = dX[oZ+k] - O::c(0.5f) * (Et[a] + Et[c]);                              // transformation strain in the misfit
       }
     }
   }
@@ -1328,6 +1337,8 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->chi_band = cp_to_pair(*b++);
   q->c_eps = cp_to_pair(*b++);
   q->m_eps = cp_to_pair(*b++);
+  q->mtr = int(*b++);
+  q->wdev = int(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
