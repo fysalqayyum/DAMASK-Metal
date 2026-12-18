@@ -362,7 +362,7 @@ struct cp_twintrip_param {
   cp_pair rg0[3*CP_TT_FMAX], rn[3*CP_TT_FMAX], rxi_inf[3*CP_TT_FMAX], rh0[3*CP_TT_FMAX], ra[3*CP_TT_FMAX];
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
-          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min;
+          k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Da[4*6*9];                                                                                // d (x) n (shape strain) of variant v on plane q at 9*(v+6*q)
@@ -791,6 +791,20 @@ struct cp_model_twintrip {
       dX[iRD+i] = form - O::c(2.0f) * dc / b * X[iRD+i] * ag - climb;
       dX[iGS+i] = ag;
     }
+    if (AL && cp_ldJ<float>(p.k_GJ) > 0.0f) {                                                       // accommodation of the volume change of alpha'
+      H w_g = O::c(1.0f), fs = O::c(0.0f), lo = O::ld(p.w_floor);
+      for (int k = 0; k < NTW; ++k) w_g = w_g - X[iFT+k];
+      for (int k = 0; k < NTR; ++k) w_g = w_g - X[iFR+k];
+      if (GR) for (int q = 0; q < 4; ++q) w_g = w_g - X[iFG+q];
+      if (cp_ldJ<float>(p.f_min) > cp_ldJ<float>(p.w_floor)) lo = O::ld(p.f_min);
+      if (O::f(w_g - lo) < 0.0f) w_g = lo;
+      for (int q = 0; q < (GR ? 8 : 4); ++q) fs = fs + fa[q];
+      H h = O::c(1.0f) - (Sm[0] + Sm[1] + Sm[2]) / (O::c(3.0f) * O::ld(p.sigma_GJ));
+      if (O::f(fs) > 0.0f && O::f(h) > 0.0f) {
+        const H add = O::ld(p.k_GJ) * h * O::ld(p.Delta_V) / O::c(3.0f) * fs / w_g;
+        for (int i = 0; i < NS; ++i) dX[iRM+i] = dX[iRM+i] + add / (O::ld(p.b_sl[i]) * D[dLS+i]);
+      }
+    }
     for (int k = 0; k < NTW; ++k) dX[iFT+k] = ft[k];
     for (int k = 0; k < NTR; ++k) dX[iFR+k] = fr[k];
     if (AL) for (int q = 0; q < 4; ++q) dX[iFA+q] = fa[q];
@@ -1210,6 +1224,8 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   for (int k = 0; k < 216; ++k) q->Da[k] = cp_to_pair(b[k]);
   b += 216;
   q->f_min = cp_to_pair(*b++);
+  q->k_GJ = cp_to_pair(*b++);
+  q->sigma_GJ = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);
