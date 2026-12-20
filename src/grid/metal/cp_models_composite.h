@@ -363,15 +363,16 @@ struct cp_twintrip_param {
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ, f_site0,
-          k_band, a_band_0, m_band, chi_band, c_eps, m_eps;
+          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
+  cp_pair Pqv[12*6];                                                                                // (d x n) (x) n of the slip systems, Voigt contraction
   cp_pair Da[4*6*9];                                                                                // d (x) n (shape strain) of variant v on plane q at 9*(v+6*q)
   float   atol[CP_TT_NDMAX];
   int     rfam[3*CP_TT_RMAX];
   int     pair[24];                                                                                 // nucleation slip pair of each twin system (0-based)
   int     poly_n[3];
-  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, shape, mtr, wdev;
+  int     extended, omit_dipoles, reuss, open_gate, alpha_stress, shape, mtr, wdev, fstor;
 };
 
 //> X = DAMASK's state [rho_mob, rho_dip, gamma_sl, f_tw, f_tr, f_a | xi (4 N_fam), gamma (4) per plastic region
@@ -488,6 +489,14 @@ struct cp_model_twintrip {
   //> columns 9x6, mode 2 9x9); nG: sum n |rate| per family and plane of each kind (at k*NG + NF*q + f);
   //> La: part of slip in alpha' (if given, Lp is without the alpha' shape strain)
   template<typename H>
+  static H fault_share(CP_CONSTANT param& p, CP_THREAD const H* Sm, H Gsf, int i) {                // phi_i = 1/(1 + exp((Gamma_eff,i - Gamma_c)/w))
+    typedef cp_ops<H> O;
+    H x = (Gsf - O::c(0.5f) * O::ld(p.bp) * resolved<H>(p.Pqv + 6*i, Sm) - O::ld(p.Gc)) / O::ld(p.wG);
+    if (O::f(x) > 80.0f) x = O::c(80.0f);
+    return O::c(1.0f) / (O::c(1.0f) + O::ex(x));
+  }
+
+  template<typename H>
   static void rates(CP_CONSTANT param& p, CP_THREAD const H* S, CP_THREAD const H* X, CP_THREAD const H* D, H T,
                     CP_THREAD H* gd, CP_THREAD H* fd_tw, CP_THREAD H* fd_tr, CP_THREAD H* gR, CP_THREAD H* fd_a,
                     CP_THREAD H* Lp, CP_THREAD typename cp_ops<H>::J* Km, int mode, CP_THREAD float* nG = nullptr,
@@ -568,6 +577,14 @@ struct cp_model_twintrip {
             H r = O::c(1.0f) - X[iSB+q];
             if (O::f(r) < 0.0f) r = O::c(0.0f);
             const H f = a * r * (O::ab(gd[3*q]) + O::ab(gd[3*q+1]) + O::ab(gd[3*q+2])) / O::c(3.0f);
+            fd_tr[3*q] = f; fd_tr[3*q+1] = f; fd_tr[3*q+2] = f;
+          }
+          if (cp_ldJ<float>(p.Gc) > 0.0f) for (int q = 0; q < 4; ++q) {                                // only the faulted share forms epsilon
+            H r = O::c(1.0f) - X[iSB+q];
+            if (O::f(r) < 0.0f) r = O::c(0.0f);
+            H s = O::c(0.0f);
+            for (int k = 3*q; k < 3*q+3; ++k) s = s + fault_share<H>(p, Sm, Gsf, k) * O::ab(gd[k]);
+            const H f = a * r * s / O::c(3.0f);
             fd_tr[3*q] = f; fd_tr[3*q+1] = f; fd_tr[3*q+2] = f;
           }
           continue;
@@ -825,6 +842,11 @@ struct cp_model_twintrip {
       dX[iRD+i] = form - O::c(2.0f) * dc / b * X[iRD+i] * ag - climb;
       dX[iGS+i] = ag;
     }
+    if (p.fstor) {                                                                                  // faulted slip stores no perfect dislocations
+      const H Gsf = poly<H>(p, 0, T);
+      for (int i = 0; i < NS; ++i)
+        dX[iRM+i] = dX[iRM+i] - fault_share<H>(p, Sm, Gsf, i) * O::ab(gd[i]) / (O::ld(p.b_sl[i]) * D[dLS+i]);
+    }
     if (AL && cp_ldJ<float>(p.k_GJ) > 0.0f) {                                                       // accommodation of the volume change of alpha'
       H w_g = O::c(1.0f), fs = O::c(0.0f), lo = O::ld(p.w_floor);
       for (int k = 0; k < NTW; ++k) w_g = w_g - X[iFT+k];
@@ -850,6 +872,16 @@ struct cp_model_twintrip {
         H r = O::c(1.0f) - X[iSB+q];
         if (O::f(r) < 0.0f) r = O::c(0.0f);
         dX[iSB+q] = a * r * (O::ab(gd[3*q]) + O::ab(gd[3*q+1]) + O::ab(gd[3*q+2]));
+      }
+      if (cp_ldJ<float>(p.Gc) > 0.0f) {                                                             // only the faulted share builds bands
+        const H Gsf = poly<H>(p, 0, T);
+        for (int q = 0; q < 4; ++q) {
+          H r = O::c(1.0f) - X[iSB+q];
+          if (O::f(r) < 0.0f) r = O::c(0.0f);
+          H s = O::c(0.0f);
+          for (int k = 3*q; k < 3*q+3; ++k) s = s + fault_share<H>(p, Sm, Gsf, k) * O::ab(gd[k]);
+          dX[iSB+q] = a * r * s;
+        }
       }
     }
     if (Jd) for (int j = 0; j < ND; ++j) Jd[j] = 0.0f;
@@ -912,6 +944,17 @@ struct cp_model_twintrip {
       if (NTR > 0) { H s = O::c(0.0f); for (int k = 0; k < NTR; ++k) s = s + O::ld(p.h_sr[i+12*k]) * sfr / O::ld(p.t_tr[k]); il = il + s / ar; }
       D[dLS+i] = Dg / (O::c(1.0f) + Dg * il);
       D[dTP+i] = O::ld(p.mu) * O::ld(p.b_sl[i]) * O::sq(hs);
+    }
+    if (BD && cp_ldJ<float>(p.tau_band) > 0.0f) {                                                   // band spacing: bands on the other three planes
+      H r[4], st = O::c(0.0f);
+      for (int q = 0; q < 4; ++q) {
+        H s = X[iSB+q];
+        if (O::f(s) < 0.0f) s = O::c(0.0f);
+        r[q] = O::f(s) < 0.999f ? s / (O::c(1.0f) - s) : O::c(99.0f);                                // capped at 99 (exact constant)
+        if (O::f(r[q]) > 99.0f) r[q] = O::c(99.0f);
+        st = st + r[q];
+      }
+      for (int i = 0; i < NS; ++i) D[dTP+i] = D[dTP+i] + O::ld(p.tau_band) * O::sq(st - r[i/3]);
     }
     for (int k = 0; k < NTW; ++k) {
       H s = O::c(0.0f);
@@ -1339,6 +1382,13 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->m_eps = cp_to_pair(*b++);
   q->mtr = int(*b++);
   q->wdev = int(*b++);
+  q->Gc = cp_to_pair(*b++);
+  q->wG = cp_to_pair(*b++);
+  q->bp = cp_to_pair(*b++);
+  q->fstor = int(*b++);
+  q->tau_band = cp_to_pair(*b++);
+  for (int i = 0; i < 12; ++i) voigt(b+9*i, q->Pqv+6*i);
+  b += 108;
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

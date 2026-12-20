@@ -24,7 +24,7 @@ Versions are named `<DAMASK version>-metal.<n>`.
   is 4e-5 relative for gamma_pin = 0.01; a very sharp release (gamma_pin = 0.001) reaches 1e-3,
   limited by the state tolerance, so keep gamma_pin >= ~0.003.
 
-- `twintrip`: fourteen options, CPU and GPU, each off by default (results then bit-identical):
+- `twintrip`: sixteen options, CPU and GPU, each off by default (results then bit-identical):
   - `open_gate: true`: twins and epsilon also nucleate at tau >= tau_r, without the factor P_ncs;
   - `C_backstress` (Pa): the stresses of alpha' and of the other regions differ by C times the difference
     of their mean plastic strains, the average stress is unchanged; 6 more states, output `misfit`,
@@ -64,6 +64,11 @@ Versions are named `<DAMASK version>-metal.<n>`.
     strain, so the mean stress does not act on its volume part.
   - `misfit_transformation: true` (needs `C_backstress` and `k_band` or `k_growth`): the alpha' formed in the
     austenite brings the transformation strain of its variants into the misfit of `C_backstress`.
+  - `Gamma_c` (with `w_Gamma`, `b_partial`, `fault_storage`; needs `k_band` and `N_tr`): only the faulted share
+    phi_i = 1/(1 + exp((Gamma_eff,i - Gamma_c)/w_Gamma)) of the slip builds slip bands and epsilon, with the effective
+    stacking fault energy Gamma_eff,i = Gamma_sf(T) - b_partial/2 ((d x n) (x) n):M of the leading and trailing partial;
+    with `fault_storage` the faulted slip stores no perfect dislocations.
+  - `tau_band` (needs `k_band`): band-spacing hardening, tau_pass += tau_band sqrt(sum over the other planes of s/(1 - s)).
 
 ## 3.1.0-metal.1: first public version
 

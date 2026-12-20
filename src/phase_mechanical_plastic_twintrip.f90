@@ -66,6 +66,19 @@
 !> it should agree with n.d of the given shape strain). E_p follows the present mix of epsilon systems on the
 !> plane, so the strain taken back on conversion depends on the state, not on the path, unless one system
 !> dominates. The back stress state does not see the shape strain.
+!> Option Gamma_c (> 0 J/m^2, needs k_band and N_tr) with w_Gamma (> 0 J/m^2), b_partial (>= 0 m, default 0) and
+!> fault_storage (default false): the share of the slip of system i that runs as wide stacking faults,
+!>   phi_i = 1/(1 + exp((Gamma_eff,i - Gamma_c)/w_Gamma)),  Gamma_eff,i = Gamma_sf(T) - b_partial/2 (q_i (x) n_i):M_o,
+!> q_i = d_i x n_i, so that (q_i (x) n_i):M is the resolved shear on the leading minus the trailing Shockley partial
+!> (force balance of the partials, Baudouin et al. 2013; Pun et al. 2024 eqs 5-8; leading partial of the intrinsic
+!> fault, sign checked against the partial Schmid factors of Pun et al. 2024 Table 3). b_partial = 0 gives a threshold
+!> in the intrinsic stacking fault energy alone. Only the faulted slip builds slip bands (and with eps_from_bands
+!> epsilon): sum_(i on p) |dot_gamma_i| -> sum_(i on p) phi_i |dot_gamma_i| in d s_b,p/dt and d f_tr/dt.
+!> With fault_storage the faulted slip stores no perfect dislocations: |dot_gamma_i|/(b Lambda_sl) -> (1 - phi_i) ...
+!> Option tau_band (>= 0 Pa, needs k_band): band-spacing (dynamic Hall-Petch) hardening of the austenite slip,
+!>   tau_pass,i += tau_band sqrt(sum_(q/=p(i)) r_q), r_q = min(s_q/(1 - s_q),99), s_q = max(s_b,q,0),
+!> i.e. a Hall-Petch term K/sqrt(lambda) in the mean spacing lambda of the bands on the other three planes,
+!> tau_band = K/sqrt(band thickness).
 !> Option alpha_work_deviatoric (needs alpha_stress_driven): the work term of the variants uses dev(n_v (x) d_v), so the
 !> mean stress does not act on the volume part n.d of the shape strain.
 !> Option misfit_transformation (needs C_backstress and k_band or k_growth): the alpha' formed in the austenite brings
@@ -98,8 +111,10 @@ submodule(phase:plastic) twintrip
       Q_cl, omega, D, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl, &
       k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL, f_site0 = 0.0_pREAL, &
       k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL, &
-      c_eps = 0.0_pREAL, m_eps = 0.0_pREAL
+      c_eps = 0.0_pREAL, m_eps = 0.0_pREAL, &
+      Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
+    real(pREAL), allocatable, dimension(:,:,:) :: Pq_sl                                               !< (d x n) (x) n: leading minus trailing partial
     real(pREAL), allocatable, dimension(:) :: &
       b_sl, Q_sl, v_0, i_sl, p, q, tau_0, B, d_caron, &                                            !< per slip system
       b_tw, t_tw, r, gamma_char_tw, &                                                               !< per twin system
@@ -120,6 +135,8 @@ submodule(phase:plastic) twintrip
                epsband = .false., &                                                                 !< epsilon forms with the slip bands
                mtr = .false., &                                                                     !< transformation strain of alpha' in the misfit
                work_dev = .false., &                                                                !< work term of the variants without the volume part
+               fault = .false., &                                                                   !< faulted share of the slip by the effective SFE
+               fault_storage = .false., &                                                           !< faulted slip stores no perfect dislocations
                shape = .false., &                                                                   !< shape strain of alpha' in Lp
                open_gate = .false.                                                                  !< nucleation also at tau >= tau_r
     type(tRegions) :: Tw, Ep, Al
@@ -222,6 +239,7 @@ module function plastic_twintrip_init() result(myPlasticity)
     prm%P_sl = crystal_SchmidMatrix_slip(N_sl,phase_lattice(ph),phase_cOverA(ph))
     prm%systems_sl = crystal_labels_slip(N_sl,phase_lattice(ph))
     prm%n0_sl = crystal_slip_normal(N_sl,phase_lattice(ph),phase_cOverA(ph))
+    allocate(prm%Pq_sl(3,3,size(prm%P_sl,3)),source=0.0_pREAL)
     prm%h_sl_sl = crystal_interaction_SlipBySlip(N_sl,pl%get_as1dReal('h_sl-sl'),phase_lattice(ph))
     prm%extendedDislocations = pl%get_asBool('extend_dislocations',defaultVal=.false.)
     prm%omitDipoles          = pl%get_asBool('omit_dipoles',       defaultVal=.false.)
@@ -420,6 +438,24 @@ module function plastic_twintrip_init() result(myPlasticity)
         if (prm%chi_band < 0.0_pREAL .or. prm%chi_band > 1.0_pREAL) extmsg = trim(extmsg)//' chi_band'
         prm%growth = .true.                                                                         ! the alpha' from bands is part of f_g
       end if
+      prm%Gamma_c = pl%get_asReal('Gamma_c',defaultVal=0.0_pREAL)
+      prm%fault = prm%Gamma_c > 0.0_pREAL
+      if (prm%Gamma_c < 0.0_pREAL) extmsg = trim(extmsg)//' Gamma_c'
+      if (prm%fault) then
+        prm%w_Gamma   = pl%get_asReal('w_Gamma')
+        prm%b_partial = pl%get_asReal('b_partial',defaultVal=0.0_pREAL)
+        prm%fault_storage = pl%get_asBool('fault_storage',defaultVal=.false.)
+        if (.not. prm%band .or. prm%sum_N_tr == 0) extmsg = trim(extmsg)//' Gamma_c (needs k_band > 0 and N_tr)'
+        if (prm%w_Gamma <= 0.0_pREAL)  extmsg = trim(extmsg)//' w_Gamma'
+        if (prm%b_partial < 0.0_pREAL) extmsg = trim(extmsg)//' b_partial'
+        do i = 1, size(prm%P_sl,3)
+          prm%Pq_sl(1:3,1:3,i) = math_outer(math_cross(matmul(prm%P_sl(1:3,1:3,i),prm%n0_sl(1:3,i)),prm%n0_sl(1:3,i)), &
+                                            prm%n0_sl(1:3,i))
+        end do
+      end if
+      prm%tau_band = pl%get_asReal('tau_band',defaultVal=0.0_pREAL)
+      if (prm%tau_band < 0.0_pREAL) extmsg = trim(extmsg)//' tau_band'
+      if (prm%tau_band > 0.0_pREAL .and. .not. prm%band) extmsg = trim(extmsg)//' tau_band (needs k_band > 0)'
       prm%c_eps = pl%get_asReal('eps_from_bands',defaultVal=0.0_pREAL)
       prm%epsband = prm%c_eps > 0.0_pREAL
       if (prm%c_eps < 0.0_pREAL) extmsg = trim(extmsg)//' eps_from_bands'
@@ -711,7 +747,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
 
   integer :: i, ns, nt, nr
   real(pREAL) :: d_hat, v_cl, tau, sigma_cl, b_d, mu, nu, T
-  real(pREAL), dimension(param(ph)%sum_N_sl) :: dot_rho_dip_formation, dot_rho_dip_climb, gd, agd
+  real(pREAL), dimension(param(ph)%sum_N_sl) :: dot_rho_dip_formation, dot_rho_dip_climb, gd, agd, phi
   real(pREAL), dimension(param(ph)%sum_N_tw) :: fd_tw
   real(pREAL), dimension(param(ph)%sum_N_tr) :: fd_tr
   real(pREAL), dimension(4) :: gT, gE, gA, fd_a, fd_g
@@ -735,6 +771,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
       call kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,fd_a=fd_a,fd_g=fd_g)
     end if
     agd = abs(gd)
+    if (prm%fault) phi = fault_share(M_o,T,ph)
 
     do i = 1, ns
       tau = math_tensordot(M_o,prm%P_sl(1:3,1:3,i))
@@ -771,6 +808,8 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
       dotState(1:ns) = dotState(1:ns) + prm%k_GJ*max(1.0_pREAL - math_trace33(M_o)/(3.0_pREAL*prm%sigma_GJ),0.0_pREAL) &
                      * prm%Delta_V/3.0_pREAL*max(f,0.0_pREAL)/max(w_g,prm%f_min,W_FLOOR)/(prm%b_sl*dst%Lambda_sl(:,en))
     end if
+    if (prm%fault_storage) &                                                                        ! faulted slip stores no perfect dislocations
+      dotState(1:ns) = dotState(1:ns) - phi*agd/(prm%b_sl*dst%Lambda_sl(:,en))
     dotState(ns+1:2*ns)   = dot_rho_dip_formation - 2.0_pREAL*prm%d_caron/prm%b_sl * stt%rho_dip(:,en)*agd &
                           - dot_rho_dip_climb
     dotState(2*ns+1:3*ns) = agd
@@ -783,6 +822,13 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
       if (prm%m_band > 0.0_pREAL) f = f*(prm%Gamma_sf%at(prm%Gamma_sf%x_ref)/prm%Gamma_sf%at(T))**prm%m_band
       do i = 1, 4
         dotState(prm%o_sb+i) = f*max(1.0_pREAL - stt%s_b(i,en),0.0_pREAL)*sum(agd(3*i-2:3*i))
+      end do
+    end if
+    if (prm%fault) then                                                                             ! only the faulted share of the slip builds bands
+      f = prm%a_band_0
+      if (prm%m_band > 0.0_pREAL) f = f*(prm%Gamma_sf%at(prm%Gamma_sf%x_ref)/prm%Gamma_sf%at(T))**prm%m_band
+      do i = 1, 4
+        dotState(prm%o_sb+i) = f*max(1.0_pREAL - stt%s_b(i,en),0.0_pREAL)*sum(phi(3*i-2:3*i)*agd(3*i-2:3*i))
       end do
     end if
     call regions_dot(prm%Tw,gT)
@@ -883,6 +929,8 @@ module subroutine twintrip_dependentState(ph,en)
   real(pREAL), dimension(param(ph)%sum_N_sl) :: inv_lambda_sl
   real(pREAL), dimension(param(ph)%sum_N_tw) :: f_over_t_tw
   real(pREAL), dimension(param(ph)%sum_N_tr) :: f_over_t_tr
+  real(pREAL), dimension(4) :: sb
+  integer :: i
 
 
   associate(prm => param(ph), stt => state(ph), dst => dependentState(ph))
@@ -909,6 +957,17 @@ module subroutine twintrip_dependentState(ph,en)
                           / (1.0_pREAL+prm%D*matmul(prm%h_tr_tr,f_over_t_tr)/max(1.0_pREAL-sumf_tr,W_FLOOR))
 
     dst%tau_pass(:,en) = mu*prm%b_sl*sqrt(matmul(prm%h_sl_sl,stt%rho_mob(:,en)+stt%rho_dip(:,en)))
+    if (prm%tau_band > 0.0_pREAL) then                                                              ! band spacing: bands on the other three planes
+      sb = max(stt%s_b(1:4,en),0.0_pREAL)
+      where (sb < 0.999_pREAL)
+        sb = min(sb/(1.0_pREAL - sb),99.0_pREAL)
+      elsewhere
+        sb = 99.0_pREAL
+      end where
+      do i = 1, prm%sum_N_sl
+        dst%tau_pass(i,en) = dst%tau_pass(i,en) + prm%tau_band*sqrt(sum(sb) - sb((i+2)/3))
+      end do
+    end if
 
   end associate
 
@@ -1177,6 +1236,30 @@ end function logistic
 
 
 !--------------------------------------------------------------------------------------------------
+!> @brief Faulted share of the slip of each system, phi_i = logistic((Gamma_eff,i - Gamma_c)/w_Gamma).
+!--------------------------------------------------------------------------------------------------
+function fault_share(M_o,T,ph) result(phi)
+
+  real(pREAL), dimension(3,3), intent(in) :: M_o
+  real(pREAL),                 intent(in) :: T
+  integer,                     intent(in) :: ph
+  real(pREAL), dimension(param(ph)%sum_N_sl) :: phi
+
+  integer :: i
+  real(pREAL) :: G
+
+
+  associate(prm => param(ph))
+    G = prm%Gamma_sf%at(T)
+    do i = 1, prm%sum_N_sl
+      phi(i) = logistic((G - 0.5_pREAL*prm%b_partial*math_tensordot(M_o,prm%Pq_sl(1:3,1:3,i)) - prm%Gamma_c)/prm%w_Gamma)
+    end do
+  end associate
+
+end function fault_share
+
+
+!--------------------------------------------------------------------------------------------------
 !> @brief Slip, twinning and transformation rates and (optionally) Lp and dLp/dMp.
 !> @details gd: austenite slip rates (signed), fd_tw, fd_tr: df/dt, gT/gE/gA: sum of |slip rates| in
 !> the twin/epsilon/alpha' region of each plane, fd_a: alpha' rates, nT/nE/nA: sum n |gd| per family,
@@ -1200,7 +1283,7 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
   real(pREAL), dimension(3,3),     intent(out), optional :: E_tr                                    !< rate of the transformation strain of the alpha' formed in the austenite
 
   real(pREAL), dimension(3,3) :: M_o, M_a
-  real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd
+  real(pREAL), dimension(param(ph)%sum_N_sl) :: dgd, phi
   real(pREAL), dimension(4) :: wT, wE, wA, S_p
   real(pREAL) :: w_g, w_t, mu, nu, Gamma_sf, x0, tau_r, tau_hat, dG, amp, dth, c_b
   real(pREAL), dimension(4) :: site
@@ -1261,6 +1344,12 @@ subroutine kinetics(Mp,T,ph,en,gd,fd_tw,fd_tr,gT,gE,gA,Lp,dLp_dMp,fd_a,nT,nE,nA,
       do p = 1, 4
         fd_tr(3*p-2:3*p) = amp*max(1.0_pREAL - stt%s_b(p,en),0.0_pREAL)*sum(abs(gd(3*p-2:3*p)))/3.0_pREAL
       end do
+      if (prm%fault) then                                                                           ! only the faulted share of the slip forms epsilon
+        phi = fault_share(M_o,T,ph)
+        do p = 1, 4
+          fd_tr(3*p-2:3*p) = amp*max(1.0_pREAL - stt%s_b(p,en),0.0_pREAL)*sum(phi(3*p-2:3*p)*abs(gd(3*p-2:3*p)))/3.0_pREAL
+        end do
+      end if
       if (dstrain) dfd_tr = 0.0_pREAL
     elseif (prm%sum_N_tr > 0) then
       dG = prm%Delta_G%at(T)
@@ -1548,7 +1637,8 @@ end subroutine kinetics_sl
 !> per plastic region kind: P, fam, dot_gamma_0, n, xi_inf, h_0, a; Gamma_sf, Delta_G, Delta_G_alpha as
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
 !> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band,
-!> eps_from_bands, m_eps_band, misfit_transformation, alpha_work_deviatoric] (see cp_twintrip_pack).
+!> eps_from_bands, m_eps_band, misfit_transformation, alpha_work_deviatoric, Gamma_c, w_Gamma, b_partial,
+!> fault_storage, tau_band, (d x n) (x) n of the 12 slip systems] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1630,7 +1720,9 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
             merge(1.0_pREAL,0.0_pREAL,prm%alpha_stress), reshape(prm%U_a,[216]), prm%Delta_V_eps, prm%chi_alpha, prm%k_growth, &
             merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216]), prm%f_min, prm%k_GJ, prm%sigma_GJ, prm%f_site0, &
             prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band, prm%c_eps, prm%m_eps, &
-            merge(1.0_pREAL,0.0_pREAL,prm%mtr), merge(1.0_pREAL,0.0_pREAL,prm%work_dev)]
+            merge(1.0_pREAL,0.0_pREAL,prm%mtr), merge(1.0_pREAL,0.0_pREAL,prm%work_dev), &
+            prm%Gamma_c, prm%w_Gamma, prm%b_partial, merge(1.0_pREAL,0.0_pREAL,prm%fault_storage), prm%tau_band, &
+            reshape(prm%Pq_sl,[108])]
 
     block
       integer :: l
