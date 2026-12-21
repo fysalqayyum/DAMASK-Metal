@@ -74,7 +74,9 @@
 !> fault, sign checked against the partial Schmid factors of Pun et al. 2024 Table 3). b_partial = 0 gives a threshold
 !> in the intrinsic stacking fault energy alone. Only the faulted slip builds slip bands (and with eps_from_bands
 !> epsilon): sum_(i on p) |dot_gamma_i| -> sum_(i on p) phi_i |dot_gamma_i| in d s_b,p/dt and d f_tr/dt.
-!> With fault_storage the faulted slip stores no perfect dislocations: |dot_gamma_i|/(b Lambda_sl) -> (1 - phi_i) ...
+!> With fault_storage the storage of the faulted slip changes by c_fault_storage (-1..1, default 1):
+!>   |dot_gamma_i|/(b Lambda_sl) -> (1 - c_fault_storage phi_i) |dot_gamma_i|/(b Lambda_sl); 1: faulted slip stores no
+!>   perfect dislocations, 0: no effect, < 0: faulted (planar) slip stores more.
 !> Option tau_band (>= 0 Pa, needs k_band): band-spacing (dynamic Hall-Petch) hardening of the austenite slip,
 !>   tau_pass,i += tau_band sqrt(sum_(q/=p(i)) r_q), r_q = min(s_q/(1 - s_q),99), s_q = max(s_b,q,0),
 !> i.e. a Hall-Petch term K/sqrt(lambda) in the mean spacing lambda of the bands on the other three planes,
@@ -112,7 +114,7 @@ submodule(phase:plastic) twintrip
       k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL, f_site0 = 0.0_pREAL, &
       k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL, &
       c_eps = 0.0_pREAL, m_eps = 0.0_pREAL, &
-      Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL
+      Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL, c_fault_storage = 1.0_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:,:,:) :: Pq_sl                                               !< (d x n) (x) n: leading minus trailing partial
     real(pREAL), allocatable, dimension(:) :: &
@@ -445,6 +447,9 @@ module function plastic_twintrip_init() result(myPlasticity)
         prm%w_Gamma   = pl%get_asReal('w_Gamma')
         prm%b_partial = pl%get_asReal('b_partial',defaultVal=0.0_pREAL)
         prm%fault_storage = pl%get_asBool('fault_storage',defaultVal=.false.)
+        if (prm%fault_storage) prm%c_fault_storage = pl%get_asReal('c_fault_storage',defaultVal=1.0_pREAL)
+        if (prm%c_fault_storage < -1.0_pREAL .or. prm%c_fault_storage > 1.0_pREAL) &
+          extmsg = trim(extmsg)//' c_fault_storage'
         if (.not. prm%band .or. prm%sum_N_tr == 0) extmsg = trim(extmsg)//' Gamma_c (needs k_band > 0 and N_tr)'
         if (prm%w_Gamma <= 0.0_pREAL)  extmsg = trim(extmsg)//' w_Gamma'
         if (prm%b_partial < 0.0_pREAL) extmsg = trim(extmsg)//' b_partial'
@@ -809,7 +814,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
                      * prm%Delta_V/3.0_pREAL*max(f,0.0_pREAL)/max(w_g,prm%f_min,W_FLOOR)/(prm%b_sl*dst%Lambda_sl(:,en))
     end if
     if (prm%fault_storage) &                                                                        ! faulted slip stores no perfect dislocations
-      dotState(1:ns) = dotState(1:ns) - phi*agd/(prm%b_sl*dst%Lambda_sl(:,en))
+      dotState(1:ns) = dotState(1:ns) - prm%c_fault_storage*phi*agd/(prm%b_sl*dst%Lambda_sl(:,en))
     dotState(ns+1:2*ns)   = dot_rho_dip_formation - 2.0_pREAL*prm%d_caron/prm%b_sl * stt%rho_dip(:,en)*agd &
                           - dot_rho_dip_climb
     dotState(2*ns+1:3*ns) = agd
@@ -1638,7 +1643,7 @@ end subroutine kinetics_sl
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
 !> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band,
 !> eps_from_bands, m_eps_band, misfit_transformation, alpha_work_deviatoric, Gamma_c, w_Gamma, b_partial,
-!> fault_storage, tau_band, (d x n) (x) n of the 12 slip systems] (see cp_twintrip_pack).
+!> c_fault_storage (0 if fault_storage is off), tau_band, (d x n) (x) n of the 12 slip systems] (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1721,7 +1726,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
             merge(1.0_pREAL,0.0_pREAL,prm%shape), reshape(prm%D_a,[216]), prm%f_min, prm%k_GJ, prm%sigma_GJ, prm%f_site0, &
             prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band, prm%c_eps, prm%m_eps, &
             merge(1.0_pREAL,0.0_pREAL,prm%mtr), merge(1.0_pREAL,0.0_pREAL,prm%work_dev), &
-            prm%Gamma_c, prm%w_Gamma, prm%b_partial, merge(1.0_pREAL,0.0_pREAL,prm%fault_storage), prm%tau_band, &
+            prm%Gamma_c, prm%w_Gamma, prm%b_partial, merge(prm%c_fault_storage,0.0_pREAL,prm%fault_storage), prm%tau_band, &
             reshape(prm%Pq_sl,[108])]
 
     block

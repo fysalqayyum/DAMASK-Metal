@@ -363,7 +363,7 @@ struct cp_twintrip_param {
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ, f_site0,
-          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band;
+          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band, cfs;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Pqv[12*6];                                                                                // (d x n) (x) n of the slip systems, Voigt contraction
@@ -842,10 +842,10 @@ struct cp_model_twintrip {
       dX[iRD+i] = form - O::c(2.0f) * dc / b * X[iRD+i] * ag - climb;
       dX[iGS+i] = ag;
     }
-    if (p.fstor) {                                                                                  // faulted slip stores no perfect dislocations
+    if (p.fstor) {                                                                                  // storage of the faulted slip scaled by c_fault_storage
       const H Gsf = poly<H>(p, 0, T);
       for (int i = 0; i < NS; ++i)
-        dX[iRM+i] = dX[iRM+i] - fault_share<H>(p, Sm, Gsf, i) * O::ab(gd[i]) / (O::ld(p.b_sl[i]) * D[dLS+i]);
+        dX[iRM+i] = dX[iRM+i] - O::ld(p.cfs) * fault_share<H>(p, Sm, Gsf, i) * O::ab(gd[i]) / (O::ld(p.b_sl[i]) * D[dLS+i]);
     }
     if (AL && cp_ldJ<float>(p.k_GJ) > 0.0f) {                                                       // accommodation of the volume change of alpha'
       H w_g = O::c(1.0f), fs = O::c(0.0f), lo = O::ld(p.w_floor);
@@ -1385,7 +1385,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->Gc = cp_to_pair(*b++);
   q->wG = cp_to_pair(*b++);
   q->bp = cp_to_pair(*b++);
-  q->fstor = int(*b++);
+  q->cfs = cp_to_pair(*b); q->fstor = (*b++ != 0.0);                                                 // c_fault_storage, 0 = off
   q->tau_band = cp_to_pair(*b++);
   for (int i = 0; i < 12; ++i) voigt(b+9*i, q->Pqv+6*i);
   b += 108;

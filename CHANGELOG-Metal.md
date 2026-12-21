@@ -67,7 +67,8 @@ Versions are named `<DAMASK version>-metal.<n>`.
   - `Gamma_c` (with `w_Gamma`, `b_partial`, `fault_storage`; needs `k_band` and `N_tr`): only the faulted share
     phi_i = 1/(1 + exp((Gamma_eff,i - Gamma_c)/w_Gamma)) of the slip builds slip bands and epsilon, with the effective
     stacking fault energy Gamma_eff,i = Gamma_sf(T) - b_partial/2 ((d x n) (x) n):M of the leading and trailing partial;
-    with `fault_storage` the faulted slip stores no perfect dislocations.
+    with `fault_storage` the faulted slip stores no perfect dislocations; `c_fault_storage` (-1..1, default 1) scales
+    that change, (1 - c phi_i) |dot_gamma_i|/(b Lambda), so 0 switches it off and a negative value makes faulted slip store more.
   - `tau_band` (needs `k_band`): band-spacing hardening, tau_pass += tau_band sqrt(sum over the other planes of s/(1 - s)).
 
 ## 3.1.0-metal.1: first public version
