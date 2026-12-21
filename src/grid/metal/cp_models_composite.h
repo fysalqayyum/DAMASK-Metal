@@ -363,7 +363,7 @@ struct cp_twintrip_param {
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ, f_site0,
-          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band, cfs;
+          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band, cfs, m_ann;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Pqv[12*6];                                                                                // (d x n) (x) n of the slip systems, Voigt contraction
@@ -817,9 +817,12 @@ struct cp_model_twintrip {
     phase_stresses<H>(p, X, Mp, Sm, Sa);
     const H mu = O::ld(p.mu), nu = O::ld(p.nu), pi = O::ld(p.pi), kT = O::ld(p.k_B) * T;
     const H lQ = -(O::ld(p.Q_cl) / kT);
-    H bd = O::c(1.0f);
+    H bd = O::c(1.0f), fan = O::c(1.0f);
+    const bool ann = cp_ldJ<float>(p.m_ann) > 0.0f;                                                 // annihilation distance grows with the SFE
+    if (ann) fan = O::ex(O::ld(p.m_ann) * O::lg(poly<H>(p, 0, T) / O::ld(p.poly[0])));
     for (int i = 0; i < NS; ++i) {
       H b = O::ld(p.b_sl[i]), dc = O::ld(p.d_caron[i]), Lam = D[dLS+i], ag = O::ab(gd[i]);
+      if (ann) dc = dc * fan;
       H tau = resolved<H>(p.Pv_sl + 6*i, Sm), d_hat, form = O::c(0.0f), climb = O::c(0.0f);
       if (O::f(tau) == 0.0f || p.omit_dipoles) d_hat = Lam;
       else {
@@ -1389,6 +1392,7 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   q->tau_band = cp_to_pair(*b++);
   for (int i = 0; i < 12; ++i) voigt(b+9*i, q->Pqv+6*i);
   b += 108;
+  q->m_ann = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

@@ -77,6 +77,9 @@
 !> With fault_storage the storage of the faulted slip changes by c_fault_storage (-1..1, default 1):
 !>   |dot_gamma_i|/(b Lambda_sl) -> (1 - c_fault_storage phi_i) |dot_gamma_i|/(b Lambda_sl); 1: faulted slip stores no
 !>   perfect dislocations, 0: no effect, < 0: faulted (planar) slip stores more.
+!> Option m_annihilation (0..10, default 0, needs Gamma_sf): dynamic recovery grows with the stacking fault energy,
+!>   d_c,i(T) = D_a b_i (Gamma_sf(T)/Gamma_sf(T_ref))^m_annihilation, used for the dipole distance clamp, dipole
+!>   formation, climb and the annihilation of mobile and dipole dislocations (cross-slip of narrower partials is easier).
 !> Option tau_band (>= 0 Pa, needs k_band): band-spacing (dynamic Hall-Petch) hardening of the austenite slip,
 !>   tau_pass,i += tau_band sqrt(sum_(q/=p(i)) r_q), r_q = min(s_q/(1 - s_q),99), s_q = max(s_b,q,0),
 !> i.e. a Hall-Petch term K/sqrt(lambda) in the mean spacing lambda of the bands on the other three planes,
@@ -114,7 +117,8 @@ submodule(phase:plastic) twintrip
       k_alpha, G_s, Delta_V, Delta_V_eps = 0.0_pREAL, chi_alpha = 0.0_pREAL, C_bs, k_growth = 0.0_pREAL, f_min = 0.0_pREAL, k_GJ = 0.0_pREAL, sigma_GJ = 1.0_pREAL, f_site0 = 0.0_pREAL, &
       k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL, &
       c_eps = 0.0_pREAL, m_eps = 0.0_pREAL, &
-      Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL, c_fault_storage = 1.0_pREAL
+      Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL, c_fault_storage = 1.0_pREAL, &
+      m_ann = 0.0_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:,:,:) :: Pq_sl                                               !< (d x n) (x) n: leading minus trailing partial
     real(pREAL), allocatable, dimension(:) :: &
@@ -458,6 +462,10 @@ module function plastic_twintrip_init() result(myPlasticity)
                                             prm%n0_sl(1:3,i))
         end do
       end if
+      prm%m_ann = pl%get_asReal('m_annihilation',defaultVal=0.0_pREAL)
+      if (prm%m_ann < 0.0_pREAL .or. prm%m_ann > 10.0_pREAL) extmsg = trim(extmsg)//' m_annihilation'
+      if (prm%m_ann > 0.0_pREAL .and. prm%sum_N_tw + prm%sum_N_tr == 0 .and. .not. prm%extendedDislocations) &
+        extmsg = trim(extmsg)//' m_annihilation (needs Gamma_sf)'
       prm%tau_band = pl%get_asReal('tau_band',defaultVal=0.0_pREAL)
       if (prm%tau_band < 0.0_pREAL) extmsg = trim(extmsg)//' tau_band'
       if (prm%tau_band > 0.0_pREAL .and. .not. prm%band) extmsg = trim(extmsg)//' tau_band (needs k_band > 0)'
@@ -752,7 +760,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
 
   integer :: i, ns, nt, nr
   real(pREAL) :: d_hat, v_cl, tau, sigma_cl, b_d, mu, nu, T
-  real(pREAL), dimension(param(ph)%sum_N_sl) :: dot_rho_dip_formation, dot_rho_dip_climb, gd, agd, phi
+  real(pREAL), dimension(param(ph)%sum_N_sl) :: dot_rho_dip_formation, dot_rho_dip_climb, gd, agd, phi, dc
   real(pREAL), dimension(param(ph)%sum_N_tw) :: fd_tw
   real(pREAL), dimension(param(ph)%sum_N_tr) :: fd_tr
   real(pREAL), dimension(4) :: gT, gE, gA, fd_a, fd_g
@@ -777,6 +785,11 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
     end if
     agd = abs(gd)
     if (prm%fault) phi = fault_share(M_o,T,ph)
+    if (prm%m_ann > 0.0_pREAL) then                                                                 ! annihilation distance grows with the SFE
+      dc = prm%d_caron*(prm%Gamma_sf%at(T)/prm%Gamma_sf%at(prm%Gamma_sf%x_ref))**prm%m_ann
+    else
+      dc = prm%d_caron
+    end if
 
     do i = 1, ns
       tau = math_tensordot(M_o,prm%P_sl(1:3,1:3,i))
@@ -786,10 +799,10 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
       else
         d_hat = 3.0_pREAL*mu*prm%b_sl(i)/(16.0_pREAL*PI*abs(tau))
         d_hat = math_clip(d_hat, right = dst%Lambda_sl(i,en))
-        d_hat = math_clip(d_hat, left  = prm%d_caron(i))
-        dot_rho_dip_formation(i) = 2.0_pREAL*(d_hat-prm%d_caron(i))/prm%b_sl(i) * stt%rho_mob(i,en)*agd(i)
+        d_hat = math_clip(d_hat, left  = dc(i))
+        dot_rho_dip_formation(i) = 2.0_pREAL*(d_hat-dc(i))/prm%b_sl(i) * stt%rho_mob(i,en)*agd(i)
       end if
-      if (dEq(d_hat,prm%d_caron(i))) then
+      if (dEq(d_hat,dc(i))) then
         dot_rho_dip_climb(i) = 0.0_pREAL
       else
         sigma_cl = dot_product(prm%n0_sl(1:3,i),matmul(M_o,prm%n0_sl(1:3,i)))
@@ -800,12 +813,12 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
         end if
         v_cl = 2.0_pREAL*prm%omega*b_d**2*exp(-prm%Q_cl/(K_B*T)) &
              * (exp(abs(sigma_cl)*prm%b_sl(i)**3/(K_B*T)) - 1.0_pREAL)
-        dot_rho_dip_climb(i) = 4.0_pREAL*v_cl*stt%rho_dip(i,en)/(d_hat-prm%d_caron(i))
+        dot_rho_dip_climb(i) = 4.0_pREAL*v_cl*stt%rho_dip(i,en)/(d_hat-dc(i))
       end if
     end do
 
     dotState(1:ns)        = agd/(prm%b_sl*dst%Lambda_sl(:,en)) - dot_rho_dip_formation &
-                          - 2.0_pREAL*prm%d_caron/prm%b_sl * stt%rho_mob(:,en)*agd
+                          - 2.0_pREAL*dc/prm%b_sl * stt%rho_mob(:,en)*agd
     if (prm%k_GJ > 0.0_pREAL) then                                                                  ! accommodation of the volume change of alpha'
       call fractions(ph,en,w_g)
       f = sum(fd_a)
@@ -815,7 +828,7 @@ module function twintrip_dotState(Mp,ph,en) result(dotState)
     end if
     if (prm%fault_storage) &                                                                        ! faulted slip stores no perfect dislocations
       dotState(1:ns) = dotState(1:ns) - prm%c_fault_storage*phi*agd/(prm%b_sl*dst%Lambda_sl(:,en))
-    dotState(ns+1:2*ns)   = dot_rho_dip_formation - 2.0_pREAL*prm%d_caron/prm%b_sl * stt%rho_dip(:,en)*agd &
+    dotState(ns+1:2*ns)   = dot_rho_dip_formation - 2.0_pREAL*dc/prm%b_sl * stt%rho_dip(:,en)*agd &
                           - dot_rho_dip_climb
     dotState(2*ns+1:3*ns) = agd
     dotState(3*ns+1:3*ns+nt)       = fd_tw
@@ -1643,7 +1656,8 @@ end subroutine kinetics_sl
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
 !> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band,
 !> eps_from_bands, m_eps_band, misfit_transformation, alpha_work_deviatoric, Gamma_c, w_Gamma, b_partial,
-!> c_fault_storage (0 if fault_storage is off), tau_band, (d x n) (x) n of the 12 slip systems] (see cp_twintrip_pack).
+!> c_fault_storage (0 if fault_storage is off), tau_band, (d x n) (x) n of the 12 slip systems, m_annihilation]
+!> (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
 
@@ -1727,7 +1741,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
             prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band, prm%c_eps, prm%m_eps, &
             merge(1.0_pREAL,0.0_pREAL,prm%mtr), merge(1.0_pREAL,0.0_pREAL,prm%work_dev), &
             prm%Gamma_c, prm%w_Gamma, prm%b_partial, merge(prm%c_fault_storage,0.0_pREAL,prm%fault_storage), prm%tau_band, &
-            reshape(prm%Pq_sl,[108])]
+            reshape(prm%Pq_sl,[108]), prm%m_ann]
 
     block
       integer :: l
