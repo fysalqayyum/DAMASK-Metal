@@ -72,6 +72,8 @@ Versions are named `<DAMASK version>-metal.<n>`.
   - `m_annihilation` (0..10, default 0, needs the `Gamma_sf` polynomial): the annihilation distance of the austenite slip
     grows with the stacking fault energy, d_c = D_a b (Gamma_sf(T)/Gamma_sf(T_ref))^m, in dipole formation, climb and both
     annihilation terms.
+  - `tau_x` (>= 0 Pa, default 0) with `gamma_x` (> 0, default 0.1): slip resistance beyond forest hardening,
+    tau_x (1 - exp(-gamma_i/gamma_x)) in the accumulated slip of each austenite system; monotonic loading only.
   - `tau_band` (needs `k_band`): band-spacing hardening, tau_pass += tau_band sqrt(sum over the other planes of s/(1 - s)).
 
 ## 3.1.0-metal.1: first public version

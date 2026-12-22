@@ -363,7 +363,7 @@ struct cp_twintrip_param {
   cp_pair poly[3*5], poly_x0[3];                                                                    // Gamma_sf(T), Delta_G(T), Delta_G_alpha(T)
   cp_pair b_tw, b_tr, Q_cl, omega, Dg, i_tw, i_tr, L_tw, L_tr, x_c, V_cs, h, V_mol, rho, delta_sl,
           k_alpha, G_s, Delta_V, mu, nu, C_bs, Delta_V_eps, chi_alpha, k_growth, f_min, k_GJ, sigma_GJ, f_site0,
-          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band, cfs, m_ann;
+          k_band, a_band_0, m_band, chi_band, c_eps, m_eps, Gc, wG, bp, tau_band, cfs, m_ann, tau_x, gamma_x;
   cp_pair k_B, pi, pi_4, gamma_eps, two_thirds, w_floor, f_reg;                                            // constants (exact in df64)
   cp_pair Ua[4*6*6];                                                                                // V_mol n (x) d of alpha' variant v on plane q, Voigt contraction, at 6*(v+6*q)
   cp_pair Pqv[12*6];                                                                                // (d x n) (x) n of the slip systems, Voigt contraction
@@ -959,6 +959,9 @@ struct cp_model_twintrip {
       }
       for (int i = 0; i < NS; ++i) D[dTP+i] = D[dTP+i] + O::ld(p.tau_band) * O::sq(st - r[i/3]);
     }
+    if (cp_ldJ<float>(p.tau_x) > 0.0f)                                                              // hardening beyond the forest term
+      for (int i = 0; i < NS; ++i)
+        D[dTP+i] = D[dTP+i] + O::ld(p.tau_x) * (O::c(1.0f) - O::ex(O::c(0.0f) - X[iGS+i] / O::ld(p.gamma_x)));
     for (int k = 0; k < NTW; ++k) {
       H s = O::c(0.0f);
       for (int l = 0; l < NTW; ++l) s = s + O::ld(p.h_tt[k+12*l]) * X[iFT+l] / O::ld(p.t_tw[l]);
@@ -1393,6 +1396,8 @@ inline int cp_twintrip_pack(const int* dims, const double* C66, const double* bl
   for (int i = 0; i < 12; ++i) voigt(b+9*i, q->Pqv+6*i);
   b += 108;
   q->m_ann = cp_to_pair(*b++);
+  q->tau_x = cp_to_pair(*b++);
+  q->gamma_x = cp_to_pair(*b++);
   q->k_B = cp_to_pair(1.380649e-23); q->pi = cp_to_pair(3.14159265358979323846); q->pi_4 = cp_to_pair(0.25*3.14159265358979323846);
   q->gamma_eps = cp_to_pair(std::sqrt(0.125)); q->two_thirds = cp_to_pair(2.0/3.0); q->w_floor = cp_to_pair(1.0e-3); q->f_reg = cp_to_pair(1.0e-3);
   for (int k = 0; k < 36; ++k) q->C66[k] = cp_to_pair(C66[k]);

@@ -80,6 +80,9 @@
 !> Option m_annihilation (0..10, default 0, needs Gamma_sf): dynamic recovery grows with the stacking fault energy,
 !>   d_c,i(T) = D_a b_i (Gamma_sf(T)/Gamma_sf(T_ref))^m_annihilation, used for the dipole distance clamp, dipole
 !>   formation, climb and the annihilation of mobile and dipole dislocations (cross-slip of narrower partials is easier).
+!> Option tau_x (>= 0 Pa, default 0) with gamma_x (> 0, default 0.1): slip resistance beyond forest hardening,
+!>   tau_pass,i += tau_x (1 - exp(-gamma_i/gamma_x)), gamma_i = accumulated slip of system i. Equal to an Armstrong-Frederick
+!>   back stress integrated along a monotonic path; not valid for load reversal.
 !> Option tau_band (>= 0 Pa, needs k_band): band-spacing (dynamic Hall-Petch) hardening of the austenite slip,
 !>   tau_pass,i += tau_band sqrt(sum_(q/=p(i)) r_q), r_q = min(s_q/(1 - s_q),99), s_q = max(s_b,q,0),
 !> i.e. a Hall-Petch term K/sqrt(lambda) in the mean spacing lambda of the bands on the other three planes,
@@ -118,7 +121,7 @@ submodule(phase:plastic) twintrip
       k_band = 0.0_pREAL, a_band_0 = 0.0_pREAL, m_band = 0.0_pREAL, chi_band = 0.0_pREAL, &
       c_eps = 0.0_pREAL, m_eps = 0.0_pREAL, &
       Gamma_c = 0.0_pREAL, w_Gamma = 0.0_pREAL, b_partial = 0.0_pREAL, tau_band = 0.0_pREAL, c_fault_storage = 1.0_pREAL, &
-      m_ann = 0.0_pREAL
+      m_ann = 0.0_pREAL, tau_x = 0.0_pREAL, gamma_x = 0.1_pREAL
     type(tPolynomial) :: Gamma_sf, Delta_G, Delta_G_alpha
     real(pREAL), allocatable, dimension(:,:,:) :: Pq_sl                                               !< (d x n) (x) n: leading minus trailing partial
     real(pREAL), allocatable, dimension(:) :: &
@@ -466,6 +469,10 @@ module function plastic_twintrip_init() result(myPlasticity)
       if (prm%m_ann < 0.0_pREAL .or. prm%m_ann > 10.0_pREAL) extmsg = trim(extmsg)//' m_annihilation'
       if (prm%m_ann > 0.0_pREAL .and. prm%sum_N_tw + prm%sum_N_tr == 0 .and. .not. prm%extendedDislocations) &
         extmsg = trim(extmsg)//' m_annihilation (needs Gamma_sf)'
+      prm%tau_x   = pl%get_asReal('tau_x',  defaultVal=0.0_pREAL)
+      prm%gamma_x = pl%get_asReal('gamma_x',defaultVal=0.1_pREAL)
+      if (prm%tau_x   <  0.0_pREAL) extmsg = trim(extmsg)//' tau_x'
+      if (prm%gamma_x <= 0.0_pREAL) extmsg = trim(extmsg)//' gamma_x'
       prm%tau_band = pl%get_asReal('tau_band',defaultVal=0.0_pREAL)
       if (prm%tau_band < 0.0_pREAL) extmsg = trim(extmsg)//' tau_band'
       if (prm%tau_band > 0.0_pREAL .and. .not. prm%band) extmsg = trim(extmsg)//' tau_band (needs k_band > 0)'
@@ -986,6 +993,8 @@ module subroutine twintrip_dependentState(ph,en)
         dst%tau_pass(i,en) = dst%tau_pass(i,en) + prm%tau_band*sqrt(sum(sb) - sb((i+2)/3))
       end do
     end if
+    if (prm%tau_x > 0.0_pREAL) &                                                                    ! hardening beyond the forest term
+      dst%tau_pass(:,en) = dst%tau_pass(:,en) + prm%tau_x*(1.0_pREAL - exp(-stt%gamma_sl(:,en)/prm%gamma_x))
 
   end associate
 
@@ -1656,7 +1665,7 @@ end subroutine kinetics_sl
 !> [degree, x_ref, coef(0:4)]; 20 scalars, extend_dislocations, omit_dipoles, open_gate, C_backstress, alpha_stress, U_a, Delta_V_eps,
 !> chi_alpha, k_growth, alpha_shape_strain, D_a, f_gamma_min, k_GJ, sigma_GJ, f_site0, k_band, a_band_0, m_band, chi_band,
 !> eps_from_bands, m_eps_band, misfit_transformation, alpha_work_deviatoric, Gamma_c, w_Gamma, b_partial,
-!> c_fault_storage (0 if fault_storage is off), tau_band, (d x n) (x) n of the 12 slip systems, m_annihilation]
+!> c_fault_storage (0 if fault_storage is off), tau_band, (d x n) (x) n of the 12 slip systems, m_annihilation, tau_x, gamma_x]
 !> (see cp_twintrip_pack).
 !--------------------------------------------------------------------------------------------------
 module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
@@ -1741,7 +1750,7 @@ module function plastic_twintrip_GPUadd(ph,C66,numerics,ndep) result(handle)
             prm%k_band, prm%a_band_0, prm%m_band, prm%chi_band, prm%c_eps, prm%m_eps, &
             merge(1.0_pREAL,0.0_pREAL,prm%mtr), merge(1.0_pREAL,0.0_pREAL,prm%work_dev), &
             prm%Gamma_c, prm%w_Gamma, prm%b_partial, merge(prm%c_fault_storage,0.0_pREAL,prm%fault_storage), prm%tau_band, &
-            reshape(prm%Pq_sl,[108]), prm%m_ann]
+            reshape(prm%Pq_sl,[108]), prm%m_ann, prm%tau_x, prm%gamma_x]
 
     block
       integer :: l
